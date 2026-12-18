@@ -1,3 +1,4 @@
+import {effective,recordLabel,validBoxes} from './evidence.js';
 export const sensors = ['eyes', 'ears'];
 export const floor = 0.85;
 export const stages = ['Practice', 'Calibration', 'Validation', 'Replication'];
@@ -19,13 +20,14 @@ export function validate(data, cycle) {
   const ids = new Set();
   for (const [i,w] of data.windows.entries()) {
     const bad = `Window ${i+1}: `;
-    check(fields(w, ['id','manualCount','detections','distress','distressScore','fanMasked']) && id(w.id) && !ids.has(w.id),
+    check(fields(w, ['id','manualCount','detections','distress','distressScore','fanMasked',...(w && Object.hasOwn(w,'boxes')?['boxes']:[])]) && id(w.id) && !ids.has(w.id),
       bad + 'check the field names and use a unique window ID.');
     ids.add(w.id);
     check(Number.isInteger(w.manualCount) && w.manualCount >= 0 && w.manualCount <= 12,
       bad + 'manualCount must be an integer from 0 to 12.');
     check(Array.isArray(w.detections) && w.detections.length <= 100 && w.detections.every(score),
       bad + 'supply up to 100 detection scores from 0 to 1.');
+    check(!Object.hasOwn(w,'boxes') || validBoxes(w), bad + 'boxes must match detections in order, as normalized [left, top, right, bottom].');
     check(typeof w.distress === 'boolean' && typeof w.fanMasked === 'boolean' && score(w.distressScore),
       bad + 'use boolean labels and a distressScore from 0 to 1.');
   }
@@ -91,7 +93,7 @@ export function createRun(practice) {
 export const latest = run => run.batches.findLast(b => b.cycle === run.cycle);
 export function reviewed(run, sensor) {
   const batch = latest(run);
-  return batch && run.events.findLast(e => e.batchId === batch.batchId && e.sensor === sensor);
+  return batch && run.events.findLast(e => e.batchId === batch.batchId && e.sensor === sensor && ['approved','rejected'].includes(e.type));
 }
 export function canAdvance(run) {
   if (run.cycle === 2) return Boolean(latest(run) && run.frozen);
@@ -116,7 +118,11 @@ export function transition(run, action) {
     const batch = latest(run);
     check(batch && batch.batchId === action.batchId, 'Check the current batch before continuing.');
     Object.assign(event, {reviewer, batchId:batch.batchId, note:(action.note || '').trim().slice(0,500)});
-    if (type === 'advance') {
+    if (type === 'label') {
+      check(cycle < 2 && !run.frozen, 'Calibration is frozen.');
+      check(!reviewed(run,sensor), 'This sensor has already been reviewed.');
+      recordLabel(event,action,batch,run);
+    } else if (type === 'advance') {
       check(canAdvance(run), 'Complete this cycle first.');
       if (cycle === 1) next.frozen = {...run.config};
       next.cycle++;
@@ -125,7 +131,7 @@ export function transition(run, action) {
       check(cycle < 2 && !run.frozen, 'Calibration is frozen during validation and replication.');
       check(sensors.includes(sensor) && ['approved','rejected'].includes(type), 'Invalid review.');
       check(!reviewed(run,sensor), 'Already reviewed. Load another batch.');
-      const {active, proposal} = analyze(sensor, batch.windows, run.config[sensor], false);
+      const {active, proposal} = analyze(sensor, effective(run,batch), run.config[sensor], false);
       check(proposal && (sensor !== 'ears' || proposal.recall >= floor), 'Need unmasked positive and negative labels and at least 85% recall.');
       if (type === 'approved') next.config = {...run.config, [sensor]:proposal.threshold};
       Object.assign(event, {sensor, active, proposal});

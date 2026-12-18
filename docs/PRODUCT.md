@@ -12,5 +12,8 @@ Compare model scores with manually verified counts and distress labels. Separate
 ## Capabilities and constraints
 Minimize Eyes MAE. Maximize Ears F1 on unmasked windows subject to recall >= 85%. Require explicit human review. Freeze settings before validation. Records need regular backups and are not centrally enforced.
 
+## End-of-day review
+Review saved photos and audio by matching a local filename to a window ID. Corrections are versioned observations, not edits to the original model scores. A chick box is not a verified frame count. Only practice and unreviewed cycle 1 sensors accept corrections. Audio labels exclude fan masking. Keep media separately from the browser data backup.
+
 ## Accessibility
 Keyboard access, text equivalents for charts, named fields and non-color status cues.

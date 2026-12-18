@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#123c35">
   <title>Calibration · ThermoHuddle</title>
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./review.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -32,7 +33,9 @@
           <button id="eyes" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Eyes <span>Chick count</span></button>
           <button id="ears" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>Ears <span>Distress</span></button>
         </div>
-        <div class="inset"><h2 id="metric"></h2><p id="detail"></p><div id="chart"></div><div id="stats"></div></div>
+        <div class="inset"><div id="summary" role="status"></div>
+        <div id="evidence"></div>
+        <details id="metrics"><summary>Graph and detailed scores</summary><h2 id="metric"></h2><p id="detail"></p><div id="chart"></div><div id="stats"></div></details></div>
       </section>
       <section class="review inset" aria-label="Review decision">
         <div id="proposal"></div>
@@ -46,6 +49,12 @@
     </div>
     <div id="blank" hidden></div>
     <div id="advance"></div>
+    <details id="filesGuide"><summary>How to review the day’s photos and clips</summary>
+      <p>Open Study and import a labeled JSON batch. Select Attach media and choose the matching local photos and audio clips together. Use the window ID as the filename, for example cam001.jpg and cam001.wav. Files stay on your device. Reattach after reloading and keep the originals separately from your backup.</p>
+      <p>For a photo with boxes already drawn, match the printed box number to the detection order. For an unmarked photo, include optional boxes in the batch, one [left, top, right, bottom] per score, in fractions of the image width and height. A confidence score is not overall accuracy.</p>
+      <p>Review before deciding on a threshold. Choose the object and verify the whole frame count, or listen and classify a clip. Unsure preserves the existing reference. The original scores stay intact. Corrections change the comparison, not the detector itself. Fan-masked clips are excluded.</p>
+      <p>There’s no live feed here. Save snapshots and short audio clips on the Pi as they occur. A latest-only image cannot recover earlier frames.</p>
+    </details>
     <details id="guide"><summary>Hermes JSON format and calibration method</summary>
       <p>Import a labeled batch for the active study cycle. Give each batch a unique ID and each window its own ID. Include post-NMS detection scores before threshold filtering, manual counts, human distress labels, model distress scores and fan masks. Maximum 1 MiB and 5,000 windows per batch.</p>
       <p><a href="./hermes-example.json" download>Download example JSON</a> · Synthetic format example for Raspberry Pi / Hermes. Do not use it as study evidence.</p>

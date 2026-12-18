@@ -1,0 +1,41 @@
+#summary {padding:15px 18px;border-radius:8px;background:#eef2f0}
+#summary.good {background:#e1f2e8;color:#13523f}
+#summary.warn {background:#fff1d4;color:#76470b}
+#summary p {color:inherit;font-size:.91rem}
+#summary h2 {font-size:1.08rem}
+.reviewBar,.pager,.editRow,.labelOptions {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.reviewBar {justify-content:space-between;margin-top:22px}
+.reviewBar.choices {margin:14px 0 12px}
+.pager {font-size:.84rem;gap:7px}
+.pager button,#attach,#saveLabel {padding:8px 12px}
+select {font:inherit;font-size:.88rem;color:var(--ink);min-height:44px;background:white;border:1px solid #aebfb7;border-radius:7px;padding:6px 10px;max-width:100%}
+#preview {position:relative;border-radius:7px;overflow:hidden;background:#edf1ee;overflow-wrap:anywhere}
+#preview:empty {display:none}
+#preview:not(:has(img,svg,audio)),#preview.sound {padding:16px}
+#preview img,#preview svg,#preview audio {display:block;width:100%;height:auto}
+#preview audio {height:54px}
+#preview .detection {position:absolute;border:3px solid #23f08b;box-shadow:0 0 0 1px #074533;pointer-events:none}
+.detection span {position:absolute;top:-23px;white-space:nowrap;background:#075137;color:white;font-size:.78rem;font-weight:600;line-height:20px;padding:0 6px}
+.caseCopy {margin-top:12px;overflow-wrap:anywhere}
+#lastLabel {color:var(--green);font-weight:600}
+#labelForm fieldset {margin:16px 0 0;padding:0;border:none;min-width:0}
+#labelForm legend {font-weight:600;padding:0;margin-bottom:8px;font-size:.93rem}
+.labelOptions {gap:6px}
+.labelOptions label {position:relative;margin:0;cursor:pointer}
+.labelOptions input {position:absolute;opacity:0;width:1px;height:1px}
+.labelOptions span {display:flex;align-items:center;min-height:44px;border:1px solid #b6c9c1;color:var(--ink);border-radius:7px;padding:8px 13px;font-weight:500}
+.labelOptions input:checked+span {border-color:var(--green);background:var(--soft);color:#07523c;font-weight:650}
+.labelOptions input:focus-visible+span {outline:3px solid #c67e15;outline-offset:2px}
+.labelOptions label:hover span {background:#f1f6f3}
+.editRow {align-items:end;margin:12px 0 8px}
+.editRow label {flex:1 1 125px;margin:0}
+.editRow input {margin-top:5px}
+.editRow button {min-height:45px}
+#metrics {padding:8px 0 0;margin-top:14px;border-top:1px solid var(--line)}
+#metrics h2 {margin-top:10px}
+.review {align-self:start}
+#analysis {background:linear-gradient(to right,#fff 65%,#fbfcfa 65%)}
+#analysis .plot {background:#fff}
+.review.inset {position:sticky;top:0}
+#filesGuide {padding-bottom:0}
+@media(max-width:740px){.review.inset{position:static}#analysis{background:white}.reviewBar.choices{gap:6px}.pager button{padding:8px}.pager{gap:5px}.choices select{padding:5px}.labelOptions label{flex:1 0 42%}.labelOptions span{justify-content:center}.editRow button{width:100%}.detection span{font-size:.7rem}.editRow label{font-size:.82rem}}

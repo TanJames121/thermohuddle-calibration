@@ -1,6 +1,9 @@
 import {createRun,transition,simulate,analyze,latest,reviewed,canAdvance,configuration,stages,sensors,floor} from './engine.js';
 import {draw,metric,cutoff} from './plot.js';
 
+import {effective,pct} from './evidence.js';
+import {showEvidence,clearPreview} from './review.js';
+
 const $ = id => document.getElementById(id);
 const key = 'thermohuddle-calibration:study:v1';
 const exampleID = 'EXAMPLE-ONLY';
@@ -51,7 +54,7 @@ async function apply(action, original=run()) {
       saved=serialized;
       study=result;
     }
-    $('note').value='';
+    if(action.type!=='label') $('note').value='';
     render();
   };
   if (!simulated && navigator.locks) await navigator.locks.request(key,commit);
@@ -64,6 +67,10 @@ function protocol(r) {
 function renderHistory(r) {
   const records = [...r.events].reverse();
   $('ledger').innerHTML=`<h2>${simulated?'Practice':'Study'} records</h2><p>${records.length ? 'Most recent first. Backups include all study batches and decisions.' : 'No decisions yet. Import a batch to start the study.'}</p>` + records.map(e=>{
+    if(e.type==='label') {
+      const what=e.sensor==='eyes'?`Box #${e.index+1} · count ${e.previousCount} → ${e.manualCount}`:`Distress ${e.previousDistress?'yes':'no'} → ${e.distress?'yes':'no'}`;
+      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${name(e.sensor)} · ${escape(e.label)} · ${pct(e.score)}</strong><p>${stages[e.cycle]} · ${escape(e.batchId)} / ${escape(e.windowId)} · ${escape(e.reviewer)}</p><p>${what}</p></div></article>`;
+    }
     const heading = e.sensor ? `${name(e.sensor)} ${e.type}` : e.type==='advance'? `Entered cycle ${e.cycle+1} · settings frozen` : 'Batch loaded';
     return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${heading}</strong><p>${stages[e.cycle]} · ${escape(e.batchId)}${e.reviewer ? ' · '+escape(e.reviewer):''}</p>${e.proposal?`<p>Current ${cutoff(e.active.threshold)}, proposed ${cutoff(e.proposal.threshold)} · ${e.sensor==='eyes'?'MAE':'F1'} ${metric(e.sensor,e.proposal.value)}${e.sensor==='ears'?' · Recall '+metric('ears',e.proposal.recall):''}</p>`:''}${e.results ? `<p>Frozen MAE ${metric('eyes',e.results.eyes.value)} · F1 ${metric('ears',e.results.ears.value)} · Recall ${metric('ears',e.results.ears.recall)}</p>` : ''}${e.note?`<p>${escape(e.note)}</p>`:''}</div></article>`;
   }).join('');
@@ -75,7 +82,8 @@ new ResizeObserver(paint).observe($('chart'));
 function analysis(r,batch) {
   const locked = r.cycle>1, audio = sensor==='ears';
   const decision=reviewed(r,sensor);
-  const result = analyze(sensor,batch.windows,decision?.active.threshold ?? r.config[sensor],locked);
+  const rows=effective(r,batch);
+  const result = analyze(sensor,rows,decision?.active.threshold ?? r.config[sensor],locked);
   const {active:a,proposal:p}=result;
   const sample=p ?? a;
   const metricName=audio?'F1':'MAE';
@@ -83,7 +91,8 @@ function analysis(r,batch) {
   for (const s of sensors) $(s).setAttribute('aria-pressed',s===sensor);
   $('metric').textContent = (audio?'Distress F1':'Mean absolute error')+(locked?' over time':' by threshold');
   $('detail').textContent = (audio ? `${a.n} scored windows · ${a.masked} fan-masked excluded. ` : `${a.n} verified counts · Lower error is better. `) + (locked?'Cumulative results at the frozen cutoff.':audio?'Higher is better.':'');
-  chartData=[sensor,result,batch.windows]; paint();
+  chartData=[sensor,result,rows]; paint();
+  showEvidence({run:r,batch,rows,sensor,result,decision,onSave:apply,notify:tell});
   const stat = (key,value)=>`<div><small>${key}</small><strong>${value}</strong></div>`;
   $('stats').innerHTML = stat(locked?`Frozen ${metricName}`:`Baseline ${metricName}`, display(a.value)) +
     (p ? stat(`Proposed ${metricName}`,display(p.value)):'') + (audio ? stat('Recall',display(sample.recall))+stat('Precision',display(sample.precision))+stat('Missed',sample.fn) : stat('Exact counts',`${sample.exact} / ${sample.n}`));
@@ -108,6 +117,7 @@ function render() {
   for(const [id,selected] of Object.entries({practice:simulated,study:!simulated,desk:!history,history})) $(id).setAttribute('aria-pressed',selected);
   protocol(r);
   $('workspace').hidden=history; $('ledger').hidden=!history;
+  if(history || !batch) clearPreview();
   if(history) return renderHistory(r);
   $('batch').textContent=batch ? (simulated?'Practice batch':`Batch ${batch.batchId}`) : `Cycle ${r.cycle} · ${stages[r.cycle]}`;
   $('description').textContent=batch ? `${batch.windows.length} labeled windows · 12 ${simulated?'virtual ':''}chicks`+(simulated?'':` · Cycle ${r.cycle} of 3`) : '36 chicks across three separate cohorts of 12.';
@@ -200,4 +210,5 @@ window.addEventListener('storage',event=>{
   if(loadStudy()) {render();tell('Study changed in another tab. Review the updated records.');}
   else {simulated=true;render();}
 });
+$('metrics').ontoggle=()=>{if($('metrics').open) paint();};
 loadStudy(); render();
