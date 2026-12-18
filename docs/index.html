@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123c35">
+  <title>Calibration · ThermoHuddle</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path fill="#f5c360" d="M3 17c5 3 6-2 9-7 4-7 15-5 17 3l5 3-5 3c-2 12-22 15-26-2Z"/><circle cx="23" cy="13" r="1.7" fill="#123c35"/><path d="M10 20q5 6 11-1" fill="none" stroke="#123c35" stroke-width="2" stroke-linecap="round"/></svg>ThermoHuddle</div>
+  <nav aria-label="Workspace"><button id="desk" aria-pressed="true">Calibration</button><button id="history" aria-pressed="false">History</button></nav>
+  <button id="backup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Back up records</button>
+</div></header>
+<main class="wrap">
+  <div class="heading"><h1 id="title">Calibration review</h1>
+    <div class="switch" role="group" aria-label="Data source"><button id="practice" aria-pressed="true">Practice</button><button id="study" aria-pressed="false">Study</button></div>
+  </div>
+  <div id="protocol"></div>
+  <p id="message" role="status" aria-live="polite"></p>
+  <noscript>Enable JavaScript to calculate thresholds in this browser.</noscript>
+  <div id="workspace">
+    <div class="toolbar"><div><h2 id="batch"></h2><p id="description"></p></div>
+      <div class="actions"><button id="load">New simulation</button><button id="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Export config</button></div>
+      <input id="file" type="file" accept=".json,application/json" hidden>
+    </div>
+    <div id="analysis">
+      <section class="plot" aria-label="Sensor analysis">
+        <div class="tabs" role="group" aria-label="Sensor">
+          <button id="eyes" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Eyes <span>Chick count</span></button>
+          <button id="ears" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>Ears <span>Distress</span></button>
+        </div>
+        <div class="inset"><h2 id="metric"></h2><p id="detail"></p><div id="chart"></div><div id="stats"></div></div>
+      </section>
+      <section class="review inset" aria-label="Review decision">
+        <div id="proposal"></div>
+        <form id="review">
+          <label for="reviewer">Reviewer</label><input id="reviewer" autocomplete="off" maxlength="60" placeholder="Name or initials" required>
+          <label for="note">Decision note <span>(optional)</span></label><textarea id="note" rows="2" maxlength="500" placeholder="What did you check?"></textarea>
+          <div class="actions"><button class="primary" value="approved">Approve</button><button value="rejected">Reject</button></div>
+        </form>
+        <div id="verdict"></div>
+      </section>
+    </div>
+    <div id="blank" hidden></div>
+    <div id="advance"></div>
+    <details id="guide"><summary>Hermes JSON format and calibration method</summary>
+      <p>Import a labeled batch for the active study cycle. Give each batch a unique ID and each window its own ID. Include post-NMS detection scores before threshold filtering, manual counts, human distress labels, model distress scores and fan masks. Maximum 1 MiB and 5,000 windows per batch.</p>
+      <p><a href="./hermes-example.json" download>Download example JSON</a> · Synthetic format example for Raspberry Pi / Hermes. Do not use it as study evidence.</p>
+      <p>Cycle 1 tests thresholds from 0 to 1 in 0.01 steps. Scores at or above the cutoff count as positive. Eyes minimizes mean absolute count error. Ears maximizes F1 among thresholds with at least 85% distress recall. Both unmasked label classes are required. Ties favor higher recall, then the nearest current cutoff, then the lower cutoff.</p>
+      <p>Decisions apply to the current batch. A new batch needs fresh review of both sensors. Cycles 2 and 3 evaluate frozen settings only. These are local workflow safeguards, not tamper-proof access controls.</p>
+    </details>
+  </div>
+  <section id="ledger" hidden aria-label="Decision history"></section>
+  <footer>Records stay in this browser. Back up regularly and before clearing site data. No device commands are sent.</footer>
+</main>
+<dialog id="confirm"><form id="freeze"><h2 id="question"></h2><p id="consequence"></p><label for="sign">Reviewer</label><input id="sign" required maxlength="60" autocomplete="off"><div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary" id="proceed">Continue</button></div></form></dialog>
+</body></html>
