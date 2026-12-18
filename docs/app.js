@@ -1,17 +1,22 @@
-import {createRun,transition,simulate,analyze,latest,reviewed,canAdvance,configuration,stages,sensors,floor} from './engine.js';
+import {createRun,transition,simulate,analyze,latest,reviewed,canAdvance,configuration,stages,sensors,floor,defaults,measure} from './engine.js';
 import {draw,metric,cutoff} from './plot.js';
-
 import {effective,pct} from './evidence.js';
 import {showEvidence,clearPreview} from './review.js';
+import {parseBatch,digest,evaluate,validateSettings} from './pi.js';
+import {renderPiPanel,clearPiPreview,indexBundleFiles,setPiMediaMap} from './pi-review.js';
 
 const $ = id => document.getElementById(id);
 const key = 'thermohuddle-calibration:study:v1';
 const exampleID = 'EXAMPLE-ONLY';
 let practice = transition(createRun(true), {type:'imported', data:simulate()});
+let practicePi = null; // {batch, batchSha, labels:{eyes:{},ears:{}}, settings:{}}
+let studyPiMemory = {}; // cycle -> parsed batch (kept in memory if localStorage omits raw arrays)
 let study, simulated = true, sensor = 'eyes', history = false, chartData, saved;
+
 const run = () => simulated ? practice : study;
 const name = s => s === 'eyes' ? 'Eyes' : 'Ears';
-const escape = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const escape = text => String(text ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+
 function tell(text='',error=false) {
   $('message').className = error ? 'error' : '';
   $('message').textContent = text;
@@ -20,13 +25,68 @@ function report(e) {
   tell(e.name === 'QuotaExceededError' ? 'Browser storage is full. Back up now. This change was not saved.' : e.message,true);
   $('message').scrollIntoView({block:'nearest'});
 }
+
+function emptyPiState() {
+  return {
+    batches: {},      // cycle -> {batchSha, meta, batch?}
+    labels: {},       // batchSha -> {eyes:{}, ears:{}}
+    settings: {},     // Cycle 1 editable settings
+    approved: null,   // {config, json, sha256, batchSha}
+    holdouts: [],     // [{cycle, batchSha, eyes, ears}]
+  };
+}
+
+function isPiActive() {
+  if (simulated) return Boolean(practicePi);
+  return study?.mode === 'pi';
+}
+
+function currentPiBatch() {
+  if (simulated) return practicePi;
+  if (!study || study.mode !== 'pi' || !study.pi) return null;
+  const entry = study.pi.batches?.[study.cycle];
+  if (!entry) return null;
+  const batch = entry.batch || studyPiMemory[study.cycle] || null;
+  if (!batch) return {missingRaw: true, batchSha: entry.batchSha, meta: entry.meta};
+  return {
+    batch,
+    batchSha: entry.batchSha,
+    labels: study.pi.labels?.[entry.batchSha] ?? {eyes:{}, ears:{}},
+    settings: study.pi.settings ?? {},
+  };
+}
+
+function canAdvanceRun(r) {
+  if (!r || r.cycle === 0 || r.cycle >= 4) return false;
+  if (r.mode === 'pi') {
+    const pi = r.pi;
+    if (!pi) return false;
+    const entry = pi.batches?.[r.cycle];
+    if (!entry) return false;
+    if (r.cycle === 1) {
+      return Boolean(pi.approved && pi.approved.batchSha === entry.batchSha);
+    }
+    const cur = currentPiBatch();
+    if (!cur || cur.missingRaw || !pi.approved) return false;
+    const ev = evaluate(cur.batch, cur.labels, {}, pi.approved.config);
+    return (ev.eyes.scored > 0 || ev.ears.scored > 0);
+  }
+  return canAdvance(r);
+}
+
 function loadStudy() {
   try {
     saved = localStorage.getItem(key);
     study = saved === null ? createRun(false) : JSON.parse(saved);
-    if (![1,2,3].includes(study.cycle) || !Array.isArray(study.batches) || !Array.isArray(study.events) ||
+    if (![1,2,3,4].includes(study.cycle) || !Array.isArray(study.batches) || !Array.isArray(study.events) ||
       !study.config || (study.cycle > 1 && (!study.frozen || sensors.some(s=>study.config[s] !== study.frozen[s])))) {
       throw new Error('Inconsistent records');
+    }
+    if (study.mode === 'pi') {
+      if (!study.pi || typeof study.pi !== 'object') throw new Error('Inconsistent Pi study state');
+      if (study.cycle > 1 && (!study.pi.approved || !study.pi.approved.sha256 || !study.pi.approved.config)) {
+        throw new Error('Frozen Pi study is missing approved config');
+      }
     }
     $('study').disabled=false;
     return true;
@@ -36,12 +96,45 @@ function loadStudy() {
     return false;
   }
 }
-function download(filename, payload) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+
+function downloadText(filename, text) {
+  const url = URL.createObjectURL(new Blob([text],{type:'application/json'}));
   const link=document.createElement('a');
   link.href=url; link.download=filename; link.click();
   setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
+function download(filename, payload) {
+  downloadText(filename, JSON.stringify(payload,null,2));
+}
+
+async function persistStudy(nextStudy) {
+  const commit = () => {
+    if (localStorage.getItem(key)!==saved) throw new Error('Study changed in another tab. Reload before continuing.');
+    let serialized = JSON.stringify(nextStudy);
+    try {
+      localStorage.setItem(key, serialized);
+    } catch (err) {
+      if (err.name === 'QuotaExceededError' && nextStudy.mode === 'pi' && nextStudy.pi?.batches) {
+        // Strip bulky raw batch arrays from storage (kept in memory; user can reattach folder by SHA).
+        const slim = structuredClone(nextStudy);
+        for (const c of Object.keys(slim.pi.batches)) {
+          delete slim.pi.batches[c].batch;
+        }
+        serialized = JSON.stringify(slim);
+        localStorage.setItem(key, serialized);
+        nextStudy = slim;
+      } else {
+        throw err;
+      }
+    }
+    saved = serialized;
+    study = nextStudy;
+    render();
+  };
+  if (navigator.locks) await navigator.locks.request(key, commit);
+  else commit();
+}
+
 async function apply(action, original=run()) {
   const commit = () => {
     if (original !== run()) throw new Error('Workspace changed. Check the active batch and try again.');
@@ -60,25 +153,39 @@ async function apply(action, original=run()) {
   if (!simulated && navigator.locks) await navigator.locks.request(key,commit);
   else commit();
 }
+
 function protocol(r) {
-  $('protocol').innerHTML=simulated ? '<div class="notice"><strong>Simulated practice</strong>Try a review with 12 virtual chicks. Changes stay out of your study and reset on reload.</div>' :
-    `<div class="stages">${[1,2,3].map(c=>`<div class="stage ${c===r.cycle?'current':''}" ${c===r.cycle?'aria-current="step"':''}><b>${c}</b><strong>${stages[c]}</strong><small>12 chicks · ${c<r.cycle?'Complete':c===1?'Review':r.frozen?'Frozen':'Locked'}</small></div>`).join('')}</div>`;
+  $('protocol').innerHTML=simulated ? '<div class="notice"><strong>Simulated &amp; practice workspace</strong>Rehearse with 12 virtual chicks or a local Pi practice bundle (<code>cycles: []</code>). Practice changes stay out of your study and cannot export deployable config v2.</div>' :
+    `<div class="stages">${[1,2,3,4].map(c=>`<div class="stage ${c===r.cycle?'current':''}" ${c===r.cycle?'aria-current="step"':''}><b>${c}</b><strong>${stages[c]}</strong><small>12 chicks · ${c<r.cycle?'Complete':c===1?'Review':r.frozen?'Frozen':'Locked'}</small></div>`).join('')}</div>`;
 }
+
 function renderHistory(r) {
   const records = [...r.events].reverse();
-  $('ledger').innerHTML=`<h2>${simulated?'Practice':'Study'} records</h2><p>${records.length ? 'Most recent first. Backups include all study batches and decisions.' : 'No decisions yet. Import a batch to start the study.'}</p>` + records.map(e=>{
+  $('ledger').innerHTML=`<h2>${simulated?'Practice':'Study'} records</h2><p>${records.length ? 'Most recent first. Backups include all study batches and decisions.' : 'No decisions yet. Import a batch or Pi bundle to start the study.'}</p>` + records.map(e=>{
     if(e.type==='label') {
       const what=e.sensor==='eyes'?`Box #${e.index+1} · count ${e.previousCount} → ${e.manualCount}`:`Distress ${e.previousDistress?'yes':'no'} → ${e.distress?'yes':'no'}`;
       return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${name(e.sensor)} · ${escape(e.label)} · ${pct(e.score)}</strong><p>${stages[e.cycle]} · ${escape(e.batchId)} / ${escape(e.windowId)} · ${escape(e.reviewer)}</p><p>${what}</p></div></article>`;
     }
+    if (e.type === 'pi-imported') {
+      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi bundle loaded</strong><p>${stages[e.cycle]} · SHA ${escape(e.batchSha?.slice(0,12))}… · ${e.visionCount} vision, ${e.audioCount} audio</p></div></article>`;
+    }
+    if (e.type === 'pi-label') {
+      const detail = e.sensor === 'eyes' ? `Count ${e.manualCount}` : `Distress ${e.distress ? 'yes' : 'no'}`;
+      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi ${name(e.sensor)} · ${escape(e.label)}</strong><p>${stages[e.cycle]} · ${escape(e.key)} · ${escape(e.reviewer)}</p><p>${detail}</p></div></article>`;
+    }
+    if (e.type === 'pi-approved' || e.type === 'pi-rejected') {
+      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi config v2 ${e.type === 'pi-approved' ? 'approved' : 'rejected'}</strong><p>${stages[e.cycle]} · ${escape(e.reviewer)}</p>${e.sha256 ? `<p>SHA-256: <code>${escape(e.sha256)}</code> · Eyes ${cutoff(e.eyes)} · Ears ${e.ears} (${e.vote})</p>` : ''}${e.note ? `<p>${escape(e.note)}</p>` : ''}</div></article>`;
+    }
     const heading = e.sensor ? `${name(e.sensor)} ${e.type}` : e.type==='advance'? `Entered cycle ${e.cycle+1} · settings frozen` : 'Batch loaded';
-    return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${heading}</strong><p>${stages[e.cycle]} · ${escape(e.batchId)}${e.reviewer ? ' · '+escape(e.reviewer):''}</p>${e.proposal?`<p>Current ${cutoff(e.active.threshold)}, proposed ${cutoff(e.proposal.threshold)} · ${e.sensor==='eyes'?'MAE':'F1'} ${metric(e.sensor,e.proposal.value)}${e.sensor==='ears'?' · Recall '+metric('ears',e.proposal.recall):''}</p>`:''}${e.results ? `<p>Frozen MAE ${metric('eyes',e.results.eyes.value)} · F1 ${metric('ears',e.results.ears.value)} · Recall ${metric('ears',e.results.ears.recall)}</p>` : ''}${e.note?`<p>${escape(e.note)}</p>`:''}</div></article>`;
+    return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${heading}</strong><p>${stages[e.cycle]} · ${escape(e.batchId || e.batchSha?.slice(0,12) || '')}${e.reviewer ? ' · '+escape(e.reviewer):''}</p>${e.proposal?`<p>Current ${cutoff(e.active.threshold)}, proposed ${cutoff(e.proposal.threshold)} · ${e.sensor==='eyes'?'MAE':'F1'} ${metric(e.sensor,e.proposal.value)}${e.sensor==='ears'?' · Recall '+metric('ears',e.proposal.recall):''}</p>`:''}${e.results ? `<p>Frozen MAE ${metric('eyes',e.results.eyes.value)} · F1 ${metric('ears',e.results.ears.value)} · Recall ${metric('ears',e.results.ears.recall)}</p>` : ''}${e.note?`<p>${escape(e.note)}</p>`:''}</div></article>`;
   }).join('');
 }
+
 function paint() {
-  if (chartData && !$('workspace').hidden) draw($('chart'), ...chartData);
+  if (chartData && !$('workspace').hidden && !$('analysis').hidden) draw($('chart'), ...chartData);
 }
 new ResizeObserver(paint).observe($('chart'));
+
 function analysis(r,batch) {
   const locked = r.cycle>1, audio = sensor==='ears';
   const decision=reviewed(r,sensor);
@@ -88,16 +195,26 @@ function analysis(r,batch) {
   const sample=p ?? a;
   const metricName=audio?'F1':'MAE';
   const display = x=>metric(sensor,x);
+  const inSampleTag = !locked && r.cycle === 1 ? ' (in-sample)' : '';
   for (const s of sensors) $(s).setAttribute('aria-pressed',s===sensor);
-  $('metric').textContent = (audio?'Distress F1':'Mean absolute error')+(locked?' over time':' by threshold');
-  $('detail').textContent = (audio ? `${a.n} scored windows · ${a.masked} fan-masked excluded. ` : `${a.n} verified counts · Lower error is better. `) + (locked?'Cumulative results at the frozen cutoff.':audio?'Higher is better.':'');
+  $('metric').textContent = (audio?'Distress F1':'Mean absolute error')+(locked?' over time':` by threshold${inSampleTag}`);
+  $('detail').textContent = (audio ? `${a.n} scored windows · ${a.masked} fan-masked excluded. ` : `${a.n} verified counts · Lower error is better. `) + (locked?'Cumulative results at the frozen cutoff.':audio?'Higher is better.':'Cycle 1 MAE is in-sample.');
   chartData=[sensor,result,rows]; paint();
   showEvidence({run:r,batch,rows,sensor,result,decision,onSave:apply,notify:tell});
   const stat = (key,value)=>`<div><small>${key}</small><strong>${value}</strong></div>`;
-  $('stats').innerHTML = stat(locked?`Frozen ${metricName}`:`Baseline ${metricName}`, display(a.value)) +
-    (p ? stat(`Proposed ${metricName}`,display(p.value)):'') + (audio ? stat('Recall',display(sample.recall))+stat('Precision',display(sample.precision))+stat('Missed',sample.fn) : stat('Exact counts',`${sample.exact} / ${sample.n}`));
+  let pairedHtml = '';
+  if (locked) {
+    const firstApproval = r.events.find(e => e.type === 'approved' && e.sensor === sensor);
+    const baseT = firstApproval?.active?.threshold ?? defaults[sensor];
+    const baseM = measure(sensor, rows, baseT);
+    pairedHtml = stat(`Baseline ${metricName} (${cutoff(baseT)})`, display(baseM.value));
+  }
+  $('stats').innerHTML = stat(locked?`Frozen ${metricName}`:`Baseline ${metricName}${inSampleTag}`, display(a.value)) +
+    pairedHtml +
+    (p ? stat(`Proposed ${metricName}${inSampleTag}`,display(p.value)):'') +
+    (audio ? stat('Recall',display(sample.recall))+stat('Precision',display(sample.precision))+stat('Missed',sample.fn) : stat('Exact counts',`${sample.exact} / ${sample.n}`));
   const values = (label,n)=>`<div><span>${label}</span><strong>${cutoff(n)}</strong></div>`;
-  let explanation = locked ? 'Evaluation only. Both thresholds remain fixed at the cycle 1 settings.' : !p ? 'Import both distress and non-distress labels outside fan-masked windows to enable review.' : audio ? 'Highest F1 with at least 85% distress recall.' : 'Lowest average count error against manual observations.';
+  let explanation = locked ? 'Evaluation only. Both thresholds remain fixed at the Cycle 1 settings.' : !p ? 'Import both distress and non-distress labels outside fan-masked windows to enable review.' : audio ? 'Highest F1 with at least 85% distress recall (in-sample).' : 'Lowest average count error against manual observations (in-sample).';
   if (locked && audio && (a.recall===null || a.recall<floor)) explanation += a.recall===null ? ' Recall unavailable: no unmasked distress labels.' : ' Warning: recall is below 85%.';
   $('proposal').innerHTML=`<h2>${locked?'Frozen threshold':decision?'Reviewed threshold':'Threshold review'}</h2><div class="values">${values(locked?'Locked cutoff':decision?'Before review':'Current',a.threshold)}${p?values('Proposed',p.threshold):''}</div><p>${explanation}</p>`;
   $('review').hidden = locked || !!decision || !p;
@@ -111,27 +228,162 @@ function analysis(r,batch) {
     } else if(!canAdvance(r) && !simulated) $('verdict').insertAdjacentHTML('beforeend','<p>Import a new batch to review again.</p>');
   }
 }
+
 function render() {
-  const r=run(), batch=latest(r);
+  const r = run();
+  const piMode = isPiActive();
+  const batch = piMode ? null : latest(r);
+  const piCur = piMode ? currentPiBatch() : null;
+
   $('title').textContent=history?'Decision history':r.cycle>1?`${stages[r.cycle]} results`:'Calibration review';
   for(const [id,selected] of Object.entries({practice:simulated,study:!simulated,desk:!history,history})) $(id).setAttribute('aria-pressed',selected);
   protocol(r);
   $('workspace').hidden=history; $('ledger').hidden=!history;
-  if(history || !batch) clearPreview();
+  if(history || (!batch && !piCur)) { clearPreview(); clearPiPreview(); }
   if(history) return renderHistory(r);
-  $('batch').textContent=batch ? (simulated?'Practice batch':`Batch ${batch.batchId}`) : `Cycle ${r.cycle} · ${stages[r.cycle]}`;
-  $('description').textContent=batch ? `${batch.windows.length} labeled windows · 12 ${simulated?'virtual ':''}chicks`+(simulated?'':` · Cycle ${r.cycle} of 3`) : '36 chicks across three separate cohorts of 12.';
-  $('load').textContent=simulated?'New simulation':'Import JSON';
-  $('load').className=simulated?'':'primary';
-  $('export').disabled=r.cycle===1 && !canAdvance(r);
-  $('export').title=$('export').disabled?'Approve both sensors on one batch first.':'';
-  $('analysis').hidden=!batch; $('blank').hidden=!!batch;
-  chartData=null;
-  if(batch) analysis(r,batch);
-  else $('blank').innerHTML=`<h2>${r.frozen?'Calibration frozen':'Import your first labeled batch'}</h2><p>${r.frozen?`Eyes ${cutoff(r.frozen.eyes)} · Ears ${cutoff(r.frozen.ears)}. Load cycle ${r.cycle} observations for evaluation only.`:'Review both sensors on the same cycle 1 batch before freezing. Use only real, manually labeled observations.'}</p>`;
+
+  $('load').textContent=simulated?'New simulation':'Import legacy JSON';
+  $('load').className='';
+  $('openPi').className = simulated ? '' : 'primary';
+
+  if (piMode) {
+    $('analysis').hidden = true;
+    clearPreview();
+    if (!piCur || piCur.missingRaw) {
+      $('piPanel').hidden = true;
+      $('blank').hidden = false;
+      $('batch').textContent = `Cycle ${r.cycle} · ${stages[r.cycle]} (Pi bundle)`;
+      $('description').textContent = `48 chicks across four cohorts of 12 · Cycle ${r.cycle} of 4`;
+      $('blank').innerHTML = piCur?.missingRaw
+        ? `<h2>Reattach local Pi bundle folder</h2><p>Saved labels for bundle <code>${escape(piCur.batchSha.slice(0,12))}…</code> are preserved in this browser. Click <strong>Open Pi bundle</strong> and select the same local folder to resume reviewing.</p>`
+        : `<h2>${r.frozen ? 'Calibration frozen (config v2)' : 'Open your Pi bundle folder'}</h2><p>${r.frozen ? `Approved SHA-256 <code>${escape(r.pi?.approved?.sha256?.slice(0,12) || '')}…</code>. Click <strong>Open Pi bundle</strong> to load Cycle ${r.cycle} holdout data for paired evaluation.` : 'Click <strong>Open Pi bundle</strong> to select a local folder from <code>tools/calibration_bundle.py</code>.'}</p>`;
+    } else {
+      $('blank').hidden = true;
+      $('piPanel').hidden = false;
+      $('batch').textContent = simulated ? 'Practice Pi bundle' : `Pi bundle · Cycle ${r.cycle} (${piCur.batchSha.slice(0,10)}…)`;
+      $('description').textContent = `${piCur.batch.vision.length} vision · ${piCur.batch.audio.length} audio` + (simulated ? ' · Rehearsal only' : ` · 12 chicks · Cycle ${r.cycle} of 4`);
+      renderPiPanel({
+        run: r,
+        batch: piCur.batch,
+        batchSha: piCur.batchSha,
+        labels: piCur.labels,
+        settings: piCur.settings,
+        frozenConfig: r.pi?.approved?.config ?? null,
+        approvedRecord: r.pi?.approved ?? null,
+        holdoutHistory: r.pi?.holdouts ?? [],
+        onSaveLabel: async payload => {
+          if (simulated) {
+            if (payload.sensor === 'eyes') practicePi.labels.eyes[payload.key] = {label: payload.label, manualCount: payload.manualCount, reviewer: payload.reviewer};
+            else practicePi.labels.ears[payload.key] = {label: payload.label, distress: payload.distress, reviewer: payload.reviewer};
+            render();
+            return;
+          }
+          const next = structuredClone(study);
+          next.pi = next.pi || emptyPiState();
+          next.pi.labels[piCur.batchSha] = next.pi.labels[piCur.batchSha] || {eyes:{}, ears:{}};
+          if (payload.sensor === 'eyes') {
+            next.pi.labels[piCur.batchSha].eyes[payload.key] = {label: payload.label, manualCount: payload.manualCount, reviewer: payload.reviewer};
+          } else {
+            next.pi.labels[piCur.batchSha].ears[payload.key] = {label: payload.label, distress: payload.distress, reviewer: payload.reviewer};
+          }
+          next.events.push({
+            type: 'pi-label',
+            cycle: next.cycle,
+            time: new Date().toISOString(),
+            sensor: payload.sensor,
+            key: payload.key,
+            label: payload.label,
+            manualCount: payload.manualCount,
+            distress: payload.distress,
+            reviewer: payload.reviewer,
+            batchSha: piCur.batchSha,
+          });
+          next.revision++;
+          await persistStudy(next);
+        },
+        onUpdateSettings: newSettings => {
+          const valid = validateSettings(newSettings);
+          if (simulated) {
+            practicePi.settings = valid;
+            render();
+            return;
+          }
+          const next = structuredClone(study);
+          next.pi.settings = valid;
+          next.revision++;
+          persistStudy(next).catch(report);
+        },
+        onApprove: async (approved, reviewer, note) => {
+          const next = structuredClone(study);
+          next.pi.approved = {
+            config: approved.config,
+            json: approved.json,
+            sha256: approved.sha256,
+            batchSha: piCur.batchSha,
+          };
+          next.config = {
+            eyes: approved.config.eyes.counting_threshold,
+            ears: approved.config.ears.threshold,
+          };
+          next.events.push({
+            type: 'pi-approved',
+            cycle: next.cycle,
+            time: approved.config.approved_utc,
+            reviewer: approved.config.approved_by,
+            note: approved.config.note,
+            sha256: approved.sha256,
+            eyes: approved.config.eyes.counting_threshold,
+            ears: approved.config.ears.threshold,
+            vote: `${approved.config.ears.vote_k}/${approved.config.ears.vote_n}`,
+            batchSha: piCur.batchSha,
+          });
+          next.revision++;
+          await persistStudy(next);
+          tell(`Cycle 1 config v2 approved (${approved.sha256.slice(0,12)}…). Export it and freeze before Cycle 2.`);
+        },
+        onReject: async (reviewer, note) => {
+          const rName = (reviewer || '').trim();
+          if (!rName) throw new Error('Enter reviewer name or initials.');
+          const next = structuredClone(study);
+          next.events.push({
+            type: 'pi-rejected',
+            cycle: next.cycle,
+            time: new Date().toISOString(),
+            reviewer: rName,
+            note: (note || '').trim().slice(0, 500),
+            batchSha: piCur.batchSha,
+          });
+          next.revision++;
+          await persistStudy(next);
+          tell('Proposal rejected. Adjust labels or settings, or load a new bundle.');
+        },
+        onAttachFolder: () => $('piFolder').click(),
+        notify: tell,
+      });
+    }
+    const canExportPi = !simulated && Boolean(r.pi?.approved);
+    $('export').disabled = !canExportPi;
+    $('export').title = simulated ? 'Practice Pi bundles cannot export deployable config v2.' : canExportPi ? 'Download exact approved thermohuddle.config.v2 JSON.' : 'Approve Cycle 1 Eyes & Ears first.';
+  } else {
+    $('piPanel').hidden = true;
+    clearPiPreview();
+    $('batch').textContent=batch ? (simulated?'Practice batch':`Batch ${batch.batchId}`) : `Cycle ${r.cycle} · ${stages[r.cycle]}`;
+    $('description').textContent=batch ? `${batch.windows.length} labeled windows · 12 ${simulated?'virtual ':''}chicks`+(simulated?'':` · Cycle ${r.cycle} of 4`) : '48 chicks across four separate cohorts of 12.';
+    $('export').disabled=r.cycle===1 && !canAdvance(r);
+    $('export').title=$('export').disabled?'Approve both sensors on one batch first.':'';
+    $('analysis').hidden=!batch; $('blank').hidden=!!batch;
+    chartData=null;
+    if(batch) analysis(r,batch);
+    else $('blank').innerHTML=`<h2>${r.frozen?'Calibration frozen':'Import a Pi bundle or legacy batch'}</h2><p>${r.frozen?`Eyes ${cutoff(r.frozen.eyes)} · Ears ${cutoff(r.frozen.ears)}. Load Cycle ${r.cycle} observations for evaluation only.`:'Click <strong>Open Pi bundle</strong> for a real Raspberry Pi capture folder, or <strong>Import legacy JSON</strong> for single-score Hermes v1 batches.'}</p>`;
+  }
+
   $('advance').innerHTML='';
-  if (!simulated && r.cycle<3) {
-    $('advance').innerHTML=`<p>${r.cycle===1?'Approve both thresholds on one batch to export and freeze.':'Import validation data before replication. Thresholds stay frozen.'}</p><button id="next" ${canAdvance(r)?'':'disabled'}>${r.cycle===1?'Freeze and start cycle 2':'Start cycle 3'}</button>`;
+  if (!simulated && r.cycle<4) {
+    const nextLabel = r.cycle===1 ? 'Freeze and start cycle 2' : `Start cycle ${r.cycle+1}`;
+    const promptCopy = r.cycle===1
+      ? 'Approve both Eyes and Ears on Cycle 1 to export config and freeze for Cycles 2–4.'
+      : `Complete Cycle ${r.cycle} holdout evaluation before starting Cycle ${r.cycle+1}. Thresholds stay frozen.`;
+    $('advance').innerHTML=`<p>${promptCopy}</p><button id="next" ${canAdvanceRun(r)?'':'disabled'}>${nextLabel}</button>`;
     $('next').onclick=()=>openAdvance(r);
   }
 }
@@ -141,18 +393,95 @@ function switchView(isPractice, showHistory=false) {
   if(isPractice!==simulated) {sensor='eyes'; $('review').reset();}
   simulated=isPractice; history=showHistory; tell(); render();
 }
+
 $('practice').onclick=()=>switchView(true,history);
 $('study').onclick=()=>switchView(false,history);
 $('desk').onclick=()=>switchView(simulated);
 $('history').onclick=()=>switchView(simulated,true);
 for(const s of sensors) $(s).onclick=()=>{sensor=s; $('note').value=''; tell(); render();};
+
+$('openPi').onclick=()=>$('piFolder').click();
+$('piFolder').onchange=async()=>{
+  const fileList = $('piFolder').files;
+  if (!fileList || !fileList.length) return;
+  try {
+    const {batchFile, mediaFiles} = indexBundleFiles(fileList);
+    if (!batchFile) throw new Error('Selected folder does not contain batch.json. Choose the output folder from tools/calibration_bundle.py.');
+    const rawText = await batchFile.text();
+    const batchSha = await digest(rawText);
+    const raw = JSON.parse(rawText);
+    const targetCycle = simulated ? 0 : study.cycle;
+
+    if (!simulated) {
+      if (study.batches.length > 0 && study.mode !== 'pi') {
+        throw new Error('This study already contains legacy Hermes v1 batches. Do not mix legacy and Pi bundles in one study.');
+      }
+      const expectedFrozen = targetCycle >= 2 ? study.pi?.approved?.sha256 : null;
+      const parsed = parseBatch(raw, targetCycle, expectedFrozen);
+      setPiMediaMap(mediaFiles, `${targetCycle}/${batchSha}`);
+      studyPiMemory[targetCycle] = parsed;
+
+      const existingEntry = study.pi?.batches?.[targetCycle];
+      if (existingEntry && existingEntry.batchSha === batchSha) {
+        // Reattach same bundle without duplicating import event!
+        const next = structuredClone(study);
+        next.pi.batches[targetCycle].batch = parsed;
+        await persistStudy(next);
+        tell(`Reattached Pi bundle (${batchSha.slice(0,10)}…) with ${mediaFiles.size} local media files. Saved labels restored.`);
+      } else {
+        const next = structuredClone(study);
+        next.mode = 'pi';
+        next.pi = next.pi || emptyPiState();
+        next.pi.batches[targetCycle] = {
+          batchSha,
+          meta: {vision: parsed.vision.length, audio: parsed.audio.length, createdUtc: parsed.createdUtc},
+          batch: parsed,
+        };
+        if (!next.pi.labels[batchSha]) next.pi.labels[batchSha] = {eyes:{}, ears:{}};
+        next.events.push({
+          type: 'pi-imported',
+          cycle: targetCycle,
+          time: new Date().toISOString(),
+          batchSha,
+          visionCount: parsed.vision.length,
+          audioCount: parsed.audio.length,
+        });
+        next.revision++;
+        await persistStudy(next);
+        tell(`Loaded Cycle ${targetCycle} Pi bundle (${parsed.vision.length} vision, ${parsed.audio.length} audio, ${mediaFiles.size} media files).`);
+      }
+    } else {
+      const parsed = parseBatch(raw, 0);
+      setPiMediaMap(mediaFiles, `0/${batchSha}`);
+      const prevLabels = practicePi && practicePi.batchSha === batchSha ? practicePi.labels : {eyes:{}, ears:{}};
+      practicePi = {batch: parsed, batchSha, labels: prevLabels, settings: practicePi?.settings ?? {}};
+      render();
+      tell(`Practice Pi bundle loaded (${parsed.vision.length} vision, ${parsed.audio.length} audio, ${mediaFiles.size} media files). Rehearsal only.`);
+    }
+  } catch (err) {
+    report(err instanceof SyntaxError ? new Error('Invalid JSON in batch.json.') : err);
+  } finally {
+    $('piFolder').value = '';
+  }
+};
+
 $('load').onclick=async()=>{
-  if(!simulated) { $('file').click(); return; }
+  if(!simulated) {
+    if (study?.mode === 'pi') {
+      tell('This study uses Pi bundles. Use "Open Pi bundle" instead of legacy Hermes JSON.', true);
+      return;
+    }
+    $('file').click();
+    return;
+  }
+  practicePi = null;
+  clearPiPreview();
   try {
     await apply({type:'imported',data:simulate(117+practice.batches.length)});
-    tell('New simulated batch loaded.');
+    tell('New simulated practice batch loaded.');
   } catch(e) { report(e); }
 };
+
 $('file').onchange=async()=>{
   const file=$('file').files[0], original=run(); $('file').value='';
   if (!file || simulated) return;
@@ -162,10 +491,11 @@ $('file').onchange=async()=>{
     const data=JSON.parse(await file.text());
     if (data?.batchId===exampleID) throw new Error('The example is synthetic. Use real observations for the study.');
     await apply({type:'imported',data},original);
-    tell('Batch saved in this browser. Back up your study regularly.');
+    tell('Legacy batch saved in this browser. Back up your study regularly.');
   } catch(e) {report(e instanceof SyntaxError?new Error('Invalid JSON. Check the Hermes example and try again.'):e);}
   finally { $('load').disabled=false; }
 };
+
 $('review').onsubmit=async e=>{
   e.preventDefault();
   if(!e.submitter) return;
@@ -175,33 +505,74 @@ $('review').onsubmit=async e=>{
     tell(`${name(sensor)} ${type}. ${type==='rejected'?'The previous cutoff is unchanged.':''}`);
   } catch(err) { report(err); }
 };
+
 function openAdvance(r) {
-  $('question').textContent=r.cycle===1?'Freeze calibration?':'Begin replication?';
-  $('consequence').textContent=`Eyes ${cutoff(r.config.eyes)} and Ears ${cutoff(r.config.ears)} will stay frozen. You cannot return to cycle ${r.cycle}. Download a backup first.`;
+  $('question').textContent=r.cycle===1?'Freeze calibration for Cycles 2–4?':`Begin Cycle ${r.cycle+1} (${stages[r.cycle+1]})?`;
+  $('consequence').textContent=`Eyes ${cutoff(r.config.eyes)} and Ears ${r.config.ears} will stay frozen. You cannot return to Cycle ${r.cycle}. Download a backup first.`;
   $('proceed').textContent=`Start cycle ${r.cycle+1}`;
   $('sign').value=$('reviewer').value;
   $('freeze').onsubmit=async e=>{
     e.preventDefault(); $('confirm').close();
     try {
-      await apply({type:'advance',reviewer:$('sign').value,batchId:latest(r).batchId},r);
-      tell(`Cycle ${study.cycle} started. Calibration is frozen.`);
+      if (r.mode === 'pi') {
+        const reviewer = $('sign').value.trim();
+        if (!reviewer) throw new Error('Enter reviewer name or initials.');
+        if (!canAdvanceRun(study)) throw new Error('Complete this cycle first.');
+        const next = structuredClone(study);
+        if (next.cycle === 1) {
+          next.frozen = {...next.config};
+        } else {
+          const cur = currentPiBatch();
+          const ev = evaluate(cur.batch, cur.labels, {}, next.pi.approved.config);
+          next.pi.holdouts = (next.pi.holdouts || []).filter(h => h.cycle !== next.cycle);
+          next.pi.holdouts.push({
+            cycle: next.cycle,
+            batchSha: cur.batchSha,
+            eyes: ev.eyes.paired,
+            ears: ev.ears.paired,
+          });
+        }
+        next.events.push({
+          type: 'advance',
+          cycle: next.cycle,
+          time: new Date().toISOString(),
+          reviewer,
+          batchSha: next.pi.batches[next.cycle]?.batchSha ?? null,
+          settings: {...next.frozen},
+        });
+        next.cycle++;
+        next.revision++;
+        await persistStudy(next);
+      } else {
+        await apply({type:'advance',reviewer:$('sign').value,batchId:latest(r).batchId},r);
+      }
+      tell(`Cycle ${study.cycle} (${stages[study.cycle]}) started. Calibration is frozen.`);
     } catch(err) {report(err);}
   };
   $('confirm').showModal();
 }
+
 $('cancel').onclick=()=>$('confirm').close();
 $('backup').onclick=()=>{
   if (!simulated && localStorage.getItem(key)!==saved) { tell('Reload to back up the latest study.',true); return; }
   if (simulated && !loadStudy()) return;
   const exportedAt=new Date().toISOString();
   download(`thermohuddle-records-${exportedAt.replaceAll(':','-')}.json`,{schema:'thermohuddle.records.v1',exportedAt,study,practice});
-  tell('Backup requested. Check your downloads for the file containing study and separate practice records.');
+  tell('Backup requested. Check your downloads for the file containing study and separate practice records (no media files included).');
 };
 $('export').onclick=()=>{
   try {
     if(!simulated && localStorage.getItem(key)!==saved) throw new Error('Reload to export the latest settings.');
+    if (isPiActive()) {
+      if (simulated) throw new Error('Practice Pi bundles cannot export deployable config v2.');
+      const appRec = study.pi?.approved;
+      if (!appRec) throw new Error('Approve Cycle 1 Eyes & Ears first.');
+      downloadText(`thermohuddle-config-v2-${appRec.sha256.slice(0,12)}.json`, appRec.json);
+      tell(`Config v2 download requested (SHA-256 ${appRec.sha256.slice(0,12)}…). Activate on Pi with calibration_config.py.`);
+      return;
+    }
     download(`thermohuddle-${simulated?'SIMULATED':'cycle-'+study.cycle}-config.json`,configuration(run()));
-    tell(simulated?'Simulated configuration only. Do not use for the study.':'Configuration download requested. No devices were changed.');
+    tell(simulated?'Simulated legacy v1 configuration only. Do not use for the study.':'Legacy v1 configuration downloaded (not deployable to Pi v2 config loader).');
   } catch(e){report(e);}
 };
 window.addEventListener('storage',event=>{

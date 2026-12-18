@@ -39,3 +39,28 @@ select {font:inherit;font-size:.88rem;color:var(--ink);min-height:44px;backgroun
 .review.inset {position:sticky;top:0}
 #filesGuide {padding-bottom:0}
 @media(max-width:740px){.review.inset{position:static}#analysis{background:white}.reviewBar.choices{gap:6px}.pager button{padding:8px}.pager{gap:5px}.choices select{padding:5px}.labelOptions label{flex:1 0 42%}.labelOptions span{justify-content:center}.editRow button{width:100%}.detection span{font-size:.7rem}.editRow label{font-size:.82rem}}
+
+#piPanel {display:grid;grid-template-columns:minmax(0,1.85fr) minmax(310px,1fr);background:linear-gradient(to right,#fff 65%,#fbfcfa 65%);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+#piPanel .plot {background:#fff}
+#piPreview {position:relative;border-radius:7px;overflow:hidden;background:#edf1ee;overflow-wrap:anywhere}
+#piPreview:empty {display:none}
+#piPreview:not(:has(img,audio)),#piPreview.sound {padding:16px}
+#piPreview img,#piPreview audio {display:block;width:100%;height:auto}
+#piPreview audio {height:54px}
+#piPreview .detection {position:absolute;border:3px solid #23f08b;box-shadow:0 0 0 1px #074533;pointer-events:none}
+#piLabelForm fieldset {margin:16px 0 0;padding:0;border:none;min-width:0}
+#piLabelForm legend {font-weight:600;padding:0;margin-bottom:8px;font-size:.93rem}
+.piTableWrap {margin-top:18px;overflow-x:auto}
+.piTableWrap h3 {font-size:.96rem;margin-bottom:8px}
+.piTable {width:100%;border-collapse:collapse;font-size:.86rem}
+.piTable th,.piTable td {text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}
+.piTable th {color:var(--muted);font-weight:600;background:#f7faf8}
+.piTable tr.currentRow td {background:var(--soft);font-weight:600}
+.piDetails {padding:12px 0 0;margin-top:14px;border-top:1px solid var(--line)}
+.piCandGrid,.piControlGrid,.piStatsCompact {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;margin-top:12px}
+.piCandGrid strong,.piStatsCompact strong {display:block;font-size:.95rem;font-weight:600}
+.piControlGrid label {margin:0;font-size:.82rem}
+.piControlGrid input {margin-top:4px;padding:7px 9px}
+.piSha {display:block;font-family:ui-monospace,Consolas,monospace;font-size:.78rem;background:white;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:8px 0;word-break:break-all;user-select:all}
+@media(max-width:900px){#piPanel{grid-template-columns:minmax(0,1.35fr) minmax(280px,1fr)}}
+@media(max-width:740px){#piPanel{display:block;background:white}.piCandGrid,.piControlGrid{grid-template-columns:1fr}}

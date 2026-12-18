@@ -75,7 +75,7 @@ test('simulation cannot affect or advance the study',()=>{
 test('validation and replication: evaluate only, immutable thresholds, no rollback',()=>{
   const r=ready(); const original=configuration(r);
   let locked=advance(r);
-  for (const cycle of [2,3]) {
+  for (const cycle of [2,3,4]) {
     assert.equal(locked.cycle,cycle); assert.throws(()=>advance(locked));
     locked=load(JSON.parse(JSON.stringify(locked)));
     assert.throws(()=>load(locked,batch(1,'back')));
@@ -88,6 +88,7 @@ test('validation and replication: evaluate only, immutable thresholds, no rollba
     const config=configuration(locked);
     assert.equal(config.frozen,true); assert.deepEqual(config.thresholds,original.thresholds);
     assert.equal(config.approvedFrom,'cycle-1');
-    if(cycle===2) locked=advance(locked); else assert.throws(()=>advance(locked));
+    if(cycle<4) locked=advance(locked); else assert.throws(()=>advance(locked));
   }
+  assert.throws(()=>validate(batch(5,'c5'),5));
 });

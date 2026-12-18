@@ -40,7 +40,7 @@ export function queue(rows,sensor,current,proposed) {
     scores.forEach((score,index)=>{
       const changed=proposed!=null && (score>=current)!==(score>=proposed);
       const distance=Math.min(Math.abs(score-current),Math.abs(score-(proposed??current)));
-      const low=sensor==='eyes' ? score<=.75 : distance<=.15;
+      const low=sensor==='eyes' ? score < .70 : distance<=.15;
       items.push({w,index,score,changed,low,distance});
     });
   }

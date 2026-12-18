@@ -78,7 +78,7 @@ export function showEvidence({run,batch,rows,sensor,result,decision,onSave,notif
   const root=$('evidence');
   function paint() {
     clearPreview();
-    const flagged=all.filter(item=>item.low||item.changed);
+    const flagged=all.filter(item=>eyes ? item.low : (item.low||item.changed));
     if(!flagged.length && filter==='priority') filter='all';
     const list=filter==='priority'?flagged:filter==='attached'?all.filter(it=>files.has(fileKey(it.w,sensor))):filter==='worse'?all.filter(it=>{
       const error=t=>Math.abs(countAt(it.w,t)-it.w.manualCount);
@@ -86,7 +86,7 @@ export function showEvidence({run,batch,rows,sensor,result,decision,onSave,notif
     }):all;
     position=Math.max(0,Math.min(position,list.length-1));
     root.innerHTML=`<div class="reviewBar"><h2>${practice?'Practice review':'End-of-day review'}</h2>${practice?'':`<button id="attach">Attach media</button><input type="file" multiple hidden id="mediaFiles" accept=".jpg,.jpeg,.png,.webp,.wav,.mp3,.ogg,.m4a">`}</div>
-      <p class="hint">${eyes?'Review changed decisions first, then scores up to 75%. A box score is not overall accuracy.':'Changed calls first, then clips within 15 percentage points of a cutoff. Fan noise excluded.'}</p>
+      <p class="hint">${eyes?'Review detections strictly below 70% confidence first. Switch to All to inspect every box. A box score is not overall accuracy.':'Changed calls first, then clips within 15 percentage points of a cutoff. Fan noise excluded.'}</p>
       <div class="reviewBar choices"><select id="filter" aria-label="Review filter"><option value="priority" ${flagged.length?'':'disabled'}>Priority (${flagged.length})</option>${eyes && p?'<option value="worse">Worse counts</option>':''}${practice?'':'<option value="attached">Attached only</option>'}<option value="all">All (${all.length})</option></select><div class="pager"><button id="previous" aria-label="Previous case" ${position===0?'disabled':''}>Prev</button><span>${list.length?position+1:0} / ${list.length}</span><button id="forward" aria-label="Next case" ${position>=list.length-1?'disabled':''}>Next</button></div></div>`;
     $('filter').value=filter;
     $('filter').onchange=e=>{filter=e.target.value;position=0;paint();$('filter').focus();};

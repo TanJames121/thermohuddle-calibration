@@ -1,7 +1,7 @@
 import {effective,recordLabel,validBoxes} from './evidence.js';
 export const sensors = ['eyes', 'ears'];
 export const floor = 0.85;
-export const stages = ['Practice', 'Calibration', 'Validation', 'Replication'];
+export const stages = ['Practice', 'Calibration', 'Validation', 'Replication', 'Confirmation'];
 export const defaults = {eyes: 0.30, ears: 0.50};
 const score = n => Number.isFinite(n) && n >= 0 && n <= 1;
 const id = s => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(s);
@@ -13,7 +13,7 @@ function fields(obj, keys) {
 export function validate(data, cycle) {
   check(fields(data, ['schema','batchId','cycle','chicks','windows']) && data.schema === 'hermes.calibration.v1',
     'Expected a Hermes v1 batch. Download the example to check the fields.');
-  check(data.cycle === cycle && [0,1,2,3].includes(cycle), 'Wrong cycle. Import a file for the active stage.');
+  check(data.cycle === cycle && [0,1,2,3,4].includes(cycle), 'Wrong cycle. Import a file for the active stage.');
   check(data.chicks === 12 && id(data.batchId), 'Use 12 chicks and a short batchId without spaces.');
   check(Array.isArray(data.windows) && data.windows.length > 0 && data.windows.length <= 5000,
     'Include 1 to 5,000 labeled windows per file.');
@@ -96,7 +96,7 @@ export function reviewed(run, sensor) {
   return batch && run.events.findLast(e => e.batchId === batch.batchId && e.sensor === sensor && ['approved','rejected'].includes(e.type));
 }
 export function canAdvance(run) {
-  if (run.cycle === 2) return Boolean(latest(run) && run.frozen);
+  if (run.cycle === 2 || run.cycle === 3) return Boolean(latest(run) && run.frozen);
   return run.cycle === 1 && sensors.every(s => reviewed(run,s)?.type === 'approved');
 }
 export function transition(run, action) {
@@ -111,6 +111,8 @@ export function transition(run, action) {
     event.batchId = data.batchId;
     if (cycle > 1) {
       event.results = Object.fromEntries(sensors.map(s => [s, measure(s, data.windows, run.frozen[s])]));
+      const base = run.baseline ?? defaults;
+      event.baselineResults = Object.fromEntries(sensors.map(s => [s, measure(s, data.windows, base[s])]));
     }
   } else {
     const reviewer = action.reviewer?.trim();

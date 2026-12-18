@@ -49,13 +49,21 @@ test('reject invalid reviews, masked clips and cross-batch changes',()=>{
 });
 test('frozen cycles expose no corrected thresholds and reject label writes',()=>{
   let r=act(act(fresh(),{type:'approved'}),{type:'approved',sensor:'ears'});
-  for (const cycle of [2,3]) {
+  for (const cycle of [2,3,4]) {
     r=act(r,{type:'advance'});
     r=transition(r,{type:'imported',data:{...batch,cycle,batchId:`frozen-${cycle}`}});
     assert.throws(()=>act(r),/frozen/);assert.throws(()=>act(r,{sensor:'ears',label:'Distress'}),/frozen/);
     const results=analyze('eyes',batch.windows,r.frozen.eyes,true);
     assert.equal(verdict('eyes',batch.windows,results)[0],'Frozen counts');
   }
+});
+test('eyes review queue enforces strict < 0.70 low-confidence boundary',()=>{
+  const rows=[{id:'b1',manualCount:3,detections:[0.699,0.700,0.701],distress:false,distressScore:0.1,fanMasked:false}];
+  const items=queue(rows,'eyes',0.40,0.40);
+  const byScore=Object.fromEntries(items.map(it=>[it.score,it.low]));
+  assert.equal(byScore[0.699],true);
+  assert.equal(byScore[0.700],false);
+  assert.equal(byScore[0.701],false);
 });
 test('an aggregate gain can conceal worse frames; ties do not imply a benefit',()=>{
   const rows=[1,1,0].map(manualCount=>({manualCount,detections:[.45]}));
