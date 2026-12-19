@@ -23,10 +23,10 @@
   <p id="message" role="status" aria-live="polite"></p>
   <noscript>Enable JavaScript to calculate thresholds in this browser.</noscript>
   <div id="workspace">
-    <div class="toolbar"><div><h2 id="batch"></h2><p id="description"></p></div>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+    <input id="piFolder" type="file" webkitdirectory multiple hidden>
+    <div id="toolbar" class="toolbar"><div><h2 id="batch"></h2><p id="description"></p></div>
       <div class="actions"><button id="openPi">Open Pi bundle</button><button id="load">New simulation</button><button id="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Export config</button></div>
-      <input id="file" type="file" accept=".json,application/json" hidden>
-      <input id="piFolder" type="file" webkitdirectory multiple hidden>
     </div>
     <div id="analysis">
       <section class="plot" aria-label="Sensor analysis">

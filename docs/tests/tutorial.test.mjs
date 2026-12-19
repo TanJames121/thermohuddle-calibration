@@ -3,11 +3,18 @@ import assert from 'node:assert/strict';
 import {approve} from '../pi.js';
 import {syntheticTutorialClip, tutorialSceneSvg} from '../practice.js';
 import {
+  answerTutorialStep,
   buildLabelsFromHistory,
   buildTutorialBatch,
   buildTutorialSteps,
   evaluateTutorial,
+  getTutorialState,
+  previewTutorialResults,
+  resetTutorialState,
+  resumeTutorial,
+  setTutorialDemoMode,
   tutorialSceneMetrics,
+  undoTutorialStep,
 } from '../tutorial.js';
 
 function makeRealisticHistory() {
@@ -165,4 +172,131 @@ test('synthetic tutorial WAV clips and SVG scenes are valid and offline', async 
   }, 6);
   assert.match(svg, /^<svg /);
   assert.match(svg, /stroke="#23f08b"/);
+  assert.match(svg, /Check box/);
+});
+
+test('partial preview at 2/27 preserves exact progress and resumes at step 3', () => {
+  resetTutorialState();
+  // Preview at 0 answers is a no-op
+  let st = previewTutorialResults();
+  assert.equal(st.showingResults, false);
+  assert.equal(st.preview, false);
+  assert.equal(st.index, 0);
+
+  answerTutorialStep('6');
+  answerTutorialStep('6');
+  st = previewTutorialResults();
+  assert.equal(st.index, 2);
+  assert.equal(st.answered, 2);
+  assert.equal(st.done, false);
+  assert.equal(st.preview, true);
+  assert.equal(st.showingResults, true);
+  const byId = Object.fromEntries(st.progress.chapters.map(c => [c.id, c]));
+  assert.equal(byId.count.done, 2);
+  assert.equal(byId.count.complete, false);
+  assert.equal(byId.behavior.done, 0);
+  assert.equal(byId.behavior.clumping.done, 0);
+  assert.equal(byId.behavior.dispersion.done, 0);
+  assert.equal(byId.boxes.done, 0);
+  assert.equal(byId.voice.done, 0);
+  assert.equal(byId.distress.done, 0);
+
+  // Resume returns to Step 3 (index 2) without losing answers
+  st = resumeTutorial();
+  assert.equal(st.showingResults, false);
+  assert.equal(st.preview, false);
+  assert.equal(st.index, 2);
+  assert.equal(st.answered, 2);
+
+  // Undo from preview drops answer 2 and returns to Step 2 (index 1)
+  previewTutorialResults();
+  st = undoTutorialStep();
+  assert.equal(st.showingResults, false);
+  assert.equal(st.index, 1);
+  assert.equal(st.answered, 1);
+
+  resetTutorialState();
+});
+
+test('full 27-step completion, undo from final results, and frameADemo outcomes', () => {
+  resetTutorialState();
+  const realistic = makeRealisticHistory();
+  for (const entry of realistic) {
+    answerTutorialStep(entry.value);
+  }
+  let st = getTutorialState();
+  assert.equal(st.done, true);
+  assert.equal(st.preview, false);
+  assert.equal(st.showingResults, true);
+  assert.equal(st.answered, 27);
+  assert.ok(st.progress.chapters.every(c => c.complete));
+
+  const res = evaluateTutorial(st.history);
+  assert.equal(res.frameADemo.baselineThreshold, 0.40);
+  assert.equal(res.frameADemo.tunedThreshold, 0.45);
+  assert.equal(res.frameADemo.changed, true);
+  assert.equal(res.frameADemo.before.feederKept, true);
+  assert.equal(res.frameADemo.before.chickKept, true);
+  assert.equal(res.frameADemo.after.feederKept, false);
+  assert.equal(res.frameADemo.after.chickKept, true);
+
+  st = setTutorialDemoMode('before');
+  assert.equal(st.demoMode, 'before');
+  st = setTutorialDemoMode('after');
+  assert.equal(st.demoMode, 'after');
+
+  // Undo from completed results returns to Step 27 (index 26)
+  st = undoTutorialStep();
+  assert.equal(st.done, false);
+  assert.equal(st.showingResults, false);
+  assert.equal(st.index, 26);
+  assert.equal(st.answered, 26);
+
+  // Empty history demo reports hasProposal: false without claiming improvement
+  const emptyRes = evaluateTutorial([]);
+  assert.equal(emptyRes.frameADemo.hasProposal, false);
+  assert.equal(emptyRes.frameADemo.changed, false);
+
+  resetTutorialState();
+});
+
+test('Frame A dense cluster SVG keeps all 6 chick heads separated and unoccluded', () => {
+  const batch = buildTutorialBatch();
+  const frameA = {
+    key: 'v1',
+    entities: batch.vision[0].scoredPointsCm.map((cm, i) => ({
+      kind: i === 6 ? 'feeder' : 'chick',
+      cm,
+    })),
+  };
+  const svg = tutorialSceneSvg(frameA);
+  const chickMatches = [...svg.matchAll(/<g transform="translate\((\d+),(\d+)\) scale\(([-\d.]+),([\d.]+)\)">/g)];
+  assert.equal(chickMatches.length, 6);
+
+  const chicks = chickMatches.map(m => {
+    const cx = Number(m[1]), cy = Number(m[2]);
+    const sx = Number(m[3]), sy = Number(m[4]);
+    return {
+      headX: cx + 15 * sx,
+      headY: cy - 7 * sy,
+      headR: 12 * sy,
+      bodyX: cx - 2 * sx,
+      bodyY: cy + 3 * sy,
+      bodyRx: 22 * Math.abs(sx),
+      bodyRy: 17 * sy,
+    };
+  });
+
+  for (let i = 0; i < chicks.length; i++) {
+    for (let j = i + 1; j < chicks.length; j++) {
+      const dist = Math.hypot(chicks[i].headX - chicks[j].headX, chicks[i].headY - chicks[j].headY);
+      assert.ok(dist >= chicks[i].headR + chicks[j].headR, `Chick heads ${i} and ${j} too close: ${dist}`);
+    }
+    for (let j = 0; j < chicks.length; j++) {
+      if (i === j) continue;
+      const nx = (chicks[i].headX - chicks[j].bodyX) / chicks[j].bodyRx;
+      const ny = (chicks[i].headY - chicks[j].bodyY) / chicks[j].bodyRy;
+      assert.ok(nx * nx + ny * ny > 1, `Chick ${i} head occluded by chick ${j} body`);
+    }
+  }
 });

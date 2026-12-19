@@ -56,50 +56,93 @@ export function tutorialSceneSvg(scene, highlightBoxIndex = null) {
   const toX = cm => Math.round((cm / 100) * W);
   const toY = cm => Math.round((cm / 80) * H);
   const shapes = [];
+  const highlights = [];
+
+  // Subtle wood-shaving bedding strokes (strictly non-chick geometric ticks along the floor)
+  const litterMarks = [
+    [68, 72, 18], [142, 94, -24], [488, 78, 32], [520, 148, -15],
+    [92, 236, 12], [218, 174, -28], [390, 122, 22], [462, 244, -18],
+    [134, 386, 26], [276, 408, -14], [418, 368, 19], [516, 402, -25],
+    [194, 312, 8], [344, 294, -21], [82, 424, -12], [492, 314, 15],
+  ].map(([x, y, rot]) => (
+    `<path d="M-7 0h14" transform="translate(${x},${y}) rotate(${rot})" stroke="#cfbda0" stroke-width="2" stroke-linecap="round" opacity="0.55"/>`
+  )).join('');
+
+  const dense = scene.key === 'v1';
   scene.entities.forEach((ent, idx) => {
     const cx = toX(ent.cm[0]);
     const cy = toY(ent.cm[1]);
+    // Gentle deterministic facing angle per chick; keep dense Frame A uniform & compact so all 6 heads stay legible
+    const flip = !dense && idx % 2 === 1 ? -1 : 1;
+    const size = dense ? 0.62 : 1;
     if (ent.kind === 'chick') {
       shapes.push(
-        `<g transform="translate(${cx},${cy})">` +
-        `<ellipse cx="0" cy="4" rx="22" ry="18" fill="#edbc55" stroke="#a6771a" stroke-width="1.5"/>` +
-        `<circle cx="15" cy="-8" r="12" fill="#ffdb7c" stroke="#a6771a" stroke-width="1.2"/>` +
-        `<path d="M26 -9l8 4-9 3Z" fill="#be641e"/>` +
-        `<circle cx="19" cy="-11" r="2.1" fill="#232018"/>` +
-        `<path d="M-15 3q12 13 24 0" fill="none" stroke="#c89226" stroke-width="2" stroke-linecap="round"/>` +
+        `<g transform="translate(${cx},${cy}) scale(${flip * size},${size})">` +
+        `<ellipse cx="-1" cy="14" rx="22" ry="10" fill="#bca77e" opacity="0.45"/>` +
+        `<ellipse cx="-2" cy="3" rx="22" ry="17" fill="#eab64c" stroke="#9e6d14" stroke-width="1.6"/>` +
+        `<ellipse cx="-5" cy="-1" rx="14" ry="9" fill="#f7cf6f" opacity="0.7"/>` +
+        `<path d="M-15 3q10 11 22 0" fill="none" stroke="#c3871d" stroke-width="2" stroke-linecap="round"/>` +
+        `<circle cx="15" cy="-7" r="12" fill="#ffdf85" stroke="#9e6d14" stroke-width="1.4"/>` +
+        `<path d="M25 -9l9 4-9 3.5Z" fill="#c96519" stroke="#8f420b" stroke-width="0.9" stroke-linejoin="round"/>` +
+        `<circle cx="19" cy="-10" r="2.3" fill="#1e241f"/>` +
+        `<circle cx="19.8" cy="-10.8" r="0.8" fill="#ffffff"/>` +
         `</g>`
       );
     } else if (ent.kind === 'feeder') {
       shapes.push(
         `<g transform="translate(${cx},${cy})">` +
-        `<ellipse cx="0" cy="0" rx="26" ry="20" fill="#8e4833" stroke="#5d2d1f" stroke-width="1.5"/>` +
-        `<ellipse cx="0" cy="-2" rx="19" ry="14" fill="#c57b4b"/>` +
-        `<ellipse cx="0" cy="-2" rx="12" ry="8" fill="#835836"/>` +
+        `<ellipse cx="0" cy="7" rx="28" ry="20" fill="#bca77e" opacity="0.42"/>` +
+        `<ellipse cx="0" cy="0" rx="27" ry="20" fill="#8b4631" stroke="#57291b" stroke-width="1.7"/>` +
+        `<ellipse cx="0" cy="-2" rx="20" ry="14" fill="#c77c4e" stroke="#7d4129" stroke-width="1.2"/>` +
+        `<ellipse cx="0" cy="-2" rx="12" ry="8" fill="#6b442a"/>` +
+        `<circle cx="-4" cy="-3" r="1.5" fill="#9c7348"/><circle cx="3" cy="-1" r="1.5" fill="#9c7348"/><circle cx="0" cy="1" r="1.3" fill="#9c7348"/>` +
         `</g>`
       );
     } else {
       shapes.push(
         `<g transform="translate(${cx},${cy})">` +
-        `<rect x="-20" y="-16" width="40" height="32" rx="10" fill="#c79573" stroke="#855236" stroke-width="1.5"/>` +
-        `<circle cx="0" cy="0" r="9" fill="#e5c09e"/>` +
+        `<rect x="-21" y="-12" width="42" height="32" rx="9" fill="#bca77e" opacity="0.4"/>` +
+        `<rect x="-21" y="-17" width="42" height="32" rx="8" fill="#7c8b85" stroke="#45544f" stroke-width="1.6"/>` +
+        `<rect x="-15" y="-11" width="30" height="20" rx="4" fill="#a8b5af"/>` +
+        `<circle cx="0" cy="-1" r="6" fill="#4f605a"/>` +
+        `<circle cx="0" cy="-1" r="2.2" fill="#d8e3de"/>` +
         `</g>`
       );
     }
     if (highlightBoxIndex === idx) {
-      shapes.push(
-        `<rect x="${cx - 32}" y="${cy - 28}" width="64" height="56" rx="6" fill="none" stroke="#076757" stroke-width="4"/>` +
-        `<rect x="${cx - 32}" y="${cy - 28}" width="64" height="56" rx="6" fill="none" stroke="#23f08b" stroke-width="2"/>`
+      const bx = Math.max(12, Math.min(W - 78, cx - 33));
+      const by = Math.max(12, Math.min(H - 70, cy - 29));
+      const tagY = by > 36 ? by - 8 : by + 72;
+      highlights.push(
+        `<g>` +
+        `<rect x="${bx}" y="${by}" width="66" height="58" rx="7" fill="#23f08b" fill-opacity="0.10" stroke="#076757" stroke-width="4.5"/>` +
+        `<rect x="${bx}" y="${by}" width="66" height="58" rx="7" fill="none" stroke="#23f08b" stroke-width="2.2"/>` +
+        `<rect x="${bx}" y="${tagY - 14}" width="66" height="18" rx="4" fill="#075137"/>` +
+        `<text x="${bx + 33}" y="${tagY - 2}" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif" font-size="11" font-weight="600" fill="#ffffff">Check box</text>` +
+        `</g>`
       );
     }
   });
+
   const label = highlightBoxIndex !== null
     ? `Practice brooder scene highlighting one candidate detection box`
     : `Practice brooder scene showing simulated chicks in a 100 by 80 cm box`;
   return (
     `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}" xmlns="http://www.w3.org/2000/svg">` +
-    `<rect width="${W}" height="${H}" fill="#e6dcc2"/>` +
-    `<rect x="16" y="16" width="${W - 32}" height="${H - 32}" rx="8" fill="#efe7d1" stroke="#c3b492" stroke-width="2" stroke-dasharray="8 6"/>` +
+    `<defs>` +
+    `<radialGradient id="brooderLamp" cx="50%" cy="46%" r="58%">` +
+    `<stop offset="0%" stop-color="#f7f0dc"/>` +
+    `<stop offset="68%" stop-color="#ede2c7"/>` +
+    `<stop offset="100%" stop-color="#dfd0ae"/>` +
+    `</radialGradient>` +
+    `</defs>` +
+    `<rect width="${W}" height="${H}" fill="#cbb892"/>` +
+    `<rect x="12" y="12" width="${W - 24}" height="${H - 24}" rx="12" fill="url(#brooderLamp)" stroke="#9a835d" stroke-width="2.5"/>` +
+    `<rect x="24" y="24" width="${W - 48}" height="${H - 48}" rx="8" fill="none" stroke="#c3b08b" stroke-width="1.5" stroke-dasharray="7 6"/>` +
+    `<g aria-hidden="true">${litterMarks}</g>` +
+    `<text x="${W - 34}" y="${H - 32}" text-anchor="end" font-family="Segoe UI,system-ui,sans-serif" font-size="11" font-weight="600" fill="#826d49">100 × 80 cm pen</text>` +
     `${shapes.join('')}` +
+    `${highlights.join('')}` +
     `</svg>`
   );
 }

@@ -506,13 +506,33 @@ export function evaluateTutorial(historyStack) {
   };
 
   // Concrete numerical example drawn from Frame A (feeder 0.41 vs chick 0.47).
-  const chosenEyes = eyesProp ? eyesProp.threshold : eyesActive.threshold;
-  const feederKeptBefore = 0.41 >= eyesActive.threshold;
+  const baselineEyes = eyesActive.threshold;
+  const chosenEyes = eyesProp ? eyesProp.threshold : baselineEyes;
+  const feederKeptBefore = 0.41 >= baselineEyes;
+  const chickKeptBefore = 0.47 >= baselineEyes;
   const feederKeptAfter = 0.41 >= chosenEyes;
   const chickKeptAfter = 0.47 >= chosenEyes;
+  const frameADemo = {
+    feederScore: 0.41,
+    chickScore: 0.47,
+    baselineThreshold: baselineEyes,
+    tunedThreshold: chosenEyes,
+    changed: Boolean(eyesProp && chosenEyes !== baselineEyes),
+    hasProposal: Boolean(eyesProp),
+    before: {
+      threshold: baselineEyes,
+      feederKept: feederKeptBefore,
+      chickKept: chickKeptBefore,
+    },
+    after: {
+      threshold: chosenEyes,
+      feederKept: feederKeptAfter,
+      chickKept: chickKeptAfter,
+    },
+  };
   const numericalExample =
     `Example from Brooder frame A: the feeder dish scored 41% and the dimmest chick scored 47%. ` +
-    `At the starting 40% cutoff, the dish is ${feederKeptBefore ? 'counted as a chick' : 'ignored'}. ` +
+    `At the starting ${pctNum(baselineEyes)} cutoff, the dish is ${feederKeptBefore ? 'counted as a chick' : 'ignored'} and the chick is ${chickKeptBefore ? 'kept' : 'missed'}. ` +
     `At ${pctNum(chosenEyes)}, the dish is ${feederKeptAfter ? 'still counted' : 'dropped'} while the 47% chick is ${chickKeptAfter ? 'kept' : 'missed'}.`;
 
   return {
@@ -520,6 +540,7 @@ export function evaluateTutorial(historyStack) {
     labels,
     ev,
     rows: [countRow, clumpRow, dispRow, boxRow, voiceRow, distressRow],
+    frameADemo,
     numericalExample,
   };
 }
@@ -536,12 +557,16 @@ export function tutorialSceneMetrics() {
 let tutSteps = buildTutorialSteps();
 let tutHistory = []; // [{stepIndex, sensor, key, subcheck, boxIndex?, value}]
 let tutIndex = 0;
+let tutPreview = false;
+let tutDemoMode = 'after'; // 'before' | 'after'
+let tutRestartArmed = false;
 let tutAudioUrl = null;
+let tutOptionsOpen = false;
 
 export function clearTutorialMedia() {
-  const host = document.getElementById('tutorial');
+  const host = typeof document !== 'undefined' ? document.getElementById('tutorial') : null;
   if (host) host.querySelector('audio')?.pause();
-  if (tutAudioUrl) {
+  if (tutAudioUrl && typeof URL !== 'undefined') {
     URL.revokeObjectURL(tutAudioUrl);
     tutAudioUrl = null;
   }
@@ -552,101 +577,266 @@ export function resetTutorialState() {
   tutSteps = buildTutorialSteps();
   tutHistory = [];
   tutIndex = 0;
+  tutPreview = false;
+  tutDemoMode = 'after';
+  tutRestartArmed = false;
+}
+
+export function answerTutorialStep(rawValue) {
+  if (tutIndex >= tutSteps.length) return getTutorialState();
+  const curStep = tutSteps[tutIndex];
+  let value = 'uncertain';
+  if (rawValue === 'yes' || rawValue === true) value = true;
+  else if (rawValue === 'no' || rawValue === false) value = false;
+  else if (rawValue !== 'uncertain') value = Number(rawValue);
+
+  tutHistory.push({
+    stepIndex: tutIndex,
+    sensor: curStep.sensor,
+    key: curStep.key,
+    subcheck: curStep.subcheck,
+    boxIndex: curStep.boxIndex,
+    value,
+  });
+  tutIndex++;
+  tutPreview = false;
+  tutRestartArmed = false;
+  return getTutorialState();
+}
+
+export function undoTutorialStep() {
+  if (!tutHistory.length) return getTutorialState();
+  const prev = tutHistory.pop();
+  tutIndex = prev.stepIndex;
+  tutPreview = false;
+  tutRestartArmed = false;
+  return getTutorialState();
+}
+
+export function previewTutorialResults() {
+  if (!tutHistory.length && tutIndex < tutSteps.length) return getTutorialState();
+  tutPreview = true;
+  tutRestartArmed = false;
+  return getTutorialState();
+}
+
+export function resumeTutorial() {
+  tutPreview = false;
+  tutRestartArmed = false;
+  return getTutorialState();
+}
+
+export function setTutorialDemoMode(mode) {
+  tutDemoMode = mode === 'before' ? 'before' : 'after';
+  return getTutorialState();
+}
+
+function answeredSet() {
+  return new Set(tutHistory.map(h => h.stepIndex));
+}
+
+function chapterProgress(chapterId, answered = answeredSet()) {
+  const indices = tutSteps
+    .map((s, i) => (s.chapter === chapterId ? i : -1))
+    .filter(i => i >= 0);
+  const done = indices.filter(i => answered.has(i)).length;
+  return {done, total: indices.length};
+}
+
+function subcheckProgress(subcheckId, answered = answeredSet()) {
+  const indices = tutSteps
+    .map((s, i) => (s.subcheck === subcheckId ? i : -1))
+    .filter(i => i >= 0);
+  const done = indices.filter(i => answered.has(i)).length;
+  return {done, total: indices.length};
+}
+
+export function getTutorialProgress() {
+  const answered = answeredSet();
+  const chapters = TUTORIAL_CHAPTERS.map(ch => {
+    const p = chapterProgress(ch.id, answered);
+    const out = {id: ch.id, num: ch.num, label: ch.label, done: p.done, total: p.total, complete: p.done >= p.total};
+    if (ch.id === 'behavior') {
+      out.clumping = subcheckProgress('clumping', answered);
+      out.dispersion = subcheckProgress('dispersion', answered);
+    }
+    return out;
+  });
+  return {
+    answered: tutHistory.length,
+    total: tutSteps.length,
+    ratio: tutSteps.length ? tutHistory.length / tutSteps.length : 0,
+    chapters,
+  };
 }
 
 export function getTutorialState() {
+  const complete = tutIndex >= tutSteps.length;
   return {
     total: tutSteps.length,
     index: tutIndex,
     answered: tutHistory.length,
-    done: tutIndex >= tutSteps.length,
+    done: complete,
+    preview: tutPreview && !complete,
+    showingResults: complete || tutPreview,
+    demoMode: tutDemoMode,
+    restartArmed: tutRestartArmed,
     history: tutHistory,
+    progress: getTutorialProgress(),
   };
 }
 
-function chapterProgress(chapterId) {
-  const indices = tutSteps
-    .map((s, i) => (s.chapter === chapterId ? i : -1))
-    .filter(i => i >= 0);
-  const done = indices.filter(i => i < tutIndex).length;
-  return {done, total: indices.length};
+function renderFrameADemoHtml(demo, mode) {
+  const activeMode = mode === 'before' ? 'before' : 'after';
+  const cur = activeMode === 'before' ? demo.before : demo.after;
+  const pct = t => `${Math.round(t * 100)}%`;
+  const markerLeft = Math.max(0, Math.min(100, Math.round(cur.threshold * 100)));
+  const feederPos = Math.round(demo.feederScore * 100);
+  const chickPos = Math.round(demo.chickScore * 100);
+  const statusLine = !demo.hasProposal
+    ? `Answer at least one count question to compute a calibrated Eyes cutoff (currently showing ${pct(demo.baselineThreshold)}).`
+    : demo.changed
+      ? `At ${pct(cur.threshold)}, the 41% feeder dish is ${cur.feederKept ? 'counted as a chick' : 'dropped'} and the 47% chick is ${cur.chickKept ? 'kept' : 'missed'}.`
+      : `Cutoff stayed at ${pct(cur.threshold)} based on your answers: the 41% feeder dish is ${cur.feederKept ? 'counted as a chick' : 'dropped'} and the 47% chick is ${cur.chickKept ? 'kept' : 'missed'}.`;
+
+  return `
+    <div class="tutDemoCard" aria-label="Interactive threshold example for Brooder frame A">
+      <div class="tutDemoHead">
+        <div>
+          <h3>How a threshold change works (Brooder frame A)</h3>
+          <p class="hint">Toggle between the starting and calibrated Eyes cutoffs to see which detections pass.</p>
+        </div>
+        <div class="tutDemoToggle" role="group" aria-label="Threshold comparison view">
+          <button type="button" data-tut-demo="before" aria-pressed="${activeMode === 'before'}">Starting (${pct(demo.baselineThreshold)})</button>
+          <button type="button" data-tut-demo="after" aria-pressed="${activeMode === 'after'}">${demo.hasProposal ? `Calibrated (${pct(demo.tunedThreshold)})` : `Current (${pct(demo.tunedThreshold)})`}</button>
+        </div>
+      </div>
+      <div class="tutScaleWrap">
+        <div class="tutScaleTrack" aria-hidden="true">
+          <div class="tutScaleReject" style="width:${markerLeft}%"></div>
+          <div class="tutScaleMarker" style="left:${markerLeft}%"><span>${pct(cur.threshold)}</span></div>
+          <div class="tutScaleDot ${cur.feederKept ? 'kept warn' : 'dropped'}" style="left:${feederPos}%" title="Feeder dish 41%"></div>
+          <div class="tutScaleDot ${cur.chickKept ? 'kept good' : 'dropped warn'}" style="left:${chickPos}%" title="Dimmest chick 47%"></div>
+        </div>
+        <div class="tutScaleTicks" aria-hidden="true"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
+      </div>
+      <div class="tutDemoOutcomes">
+        <div class="tutDemoItem ${cur.feederKept ? 'warn' : 'good'}">
+          <strong>Feeder dish · 41% score</strong>
+          <span>${cur.feederKept ? 'Accepted (false count)' : 'Rejected (ignored)'}</span>
+        </div>
+        <div class="tutDemoItem ${cur.chickKept ? 'good' : 'warn'}">
+          <strong>Dimmest chick · 47% score</strong>
+          <span>${cur.chickKept ? 'Accepted (counted)' : 'Missed (below cutoff)'}</span>
+        </div>
+      </div>
+      <p class="tutDemoNote">${escape(statusLine)}</p>
+    </div>
+  `;
 }
 
-function subcheckProgress(subcheckId) {
-  const indices = tutSteps
-    .map((s, i) => (s.subcheck === subcheckId ? i : -1))
-    .filter(i => i >= 0);
-  const done = indices.filter(i => i < tutIndex).length;
-  return {done, total: indices.length};
-}
-
-export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
+export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi, preserveFocus = false}) {
   const host = document.getElementById('tutorial');
   if (!host) return;
   clearTutorialMedia();
 
   const reviewer = getSessionReviewer();
-  const isDone = tutIndex >= tutSteps.length;
-  const curStep = isDone ? null : tutSteps[tutIndex];
-  const activeChapter = curStep ? curStep.chapter : 'done';
+  const state = getTutorialState();
+  const isComplete = state.done;
+  const showResults = state.showingResults;
+  const curStep = isComplete ? null : tutSteps[tutIndex];
+  const activeChapter = showResults ? 'results' : (curStep ? curStep.chapter : 'done');
+  const prog = state.progress;
+  const dashOffset = (1 - prog.ratio).toFixed(4);
 
-  const progressItems = TUTORIAL_CHAPTERS.map(ch => {
-    const p = chapterProgress(ch.id);
-    const complete = p.done >= p.total;
-    const current = activeChapter === ch.id;
-    let subHtml = '';
-    if (ch.id === 'behavior') {
-      const cp = subcheckProgress('clumping');
-      const dp = subcheckProgress('dispersion');
-      subHtml = `<div class="tutSubProg"><span>Clumping ${cp.done}/${cp.total}</span><span>Dispersion ${dp.done}/${dp.total}</span></div>`;
-    }
+  const railItems = prog.chapters.map(ch => {
+    const current = !showResults && activeChapter === ch.id;
+    const statusText = ch.complete ? 'Complete' : current ? 'Current' : ch.done > 0 ? 'In progress' : 'Upcoming';
+    const subHtml = ch.id === 'behavior'
+      ? `<span class="tutRailSub">Clump ${ch.clumping.done}/${ch.clumping.total} · Spread ${ch.dispersion.done}/${ch.dispersion.total}</span>`
+      : '';
     return (
-      `<div class="tutChap ${current ? 'current' : ''} ${complete ? 'done' : ''}">` +
-      `<strong>${ch.num}. ${escape(ch.label)}</strong>` +
-      `<span>${p.done}/${p.total}${complete ? ' · Done' : ''}</span>` +
+      `<li class="tutRailStop ${current ? 'current' : ''} ${ch.complete ? 'done' : ''}" ${current ? 'aria-current="step"' : ''}>` +
+      `<span class="tutRailDot" aria-hidden="true">${ch.complete ? '✓' : ch.num}</span>` +
+      `<span class="tutRailText">` +
+      `<strong>${escape(ch.label)}</strong>` +
+      `<span class="tutRailCount">${ch.done}/${ch.total}<span class="srOnly"> (${statusText})</span></span>` +
       subHtml +
-      `</div>`
+      `</span>` +
+      `</li>`
     );
   }).join('');
 
+  const curChapterObj = curStep ? prog.chapters.find(c => c.id === curStep.chapter) : null;
+  const mobileSummaryLabel = showResults
+    ? (isComplete ? `Practice complete · ${prog.answered}/${prog.total}` : `Previewing results · ${prog.answered}/${prog.total} answered`)
+    : `Check ${curChapterObj?.num || 1} of 5: ${curChapterObj?.label || ''} · ${prog.answered}/${prog.total}`;
+
+  const railHtml = `
+    <div class="tutRailBar" aria-label="Practice progress">
+      <div class="tutRailTrackWrap" aria-hidden="true">
+        <svg class="tutRailSvg" viewBox="0 0 1000 8" preserveAspectRatio="none">
+          <path class="tutRailGhost" d="M 0 4 L 1000 4" pathLength="1" />
+          <path class="tutRailFill" d="M 0 4 L 1000 4" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="${dashOffset}" />
+        </svg>
+      </div>
+      <ol class="tutRailDesktop">${railItems}</ol>
+      <details class="tutRailMobile">
+        <summary>
+          <span>${escape(mobileSummaryLabel)}</span>
+          <span class="tutRailToggleHint">All 5 checks</span>
+        </summary>
+        <ol class="tutRailMobileList">${railItems}</ol>
+      </details>
+    </div>
+  `;
+
   let bodyHtml = '';
-  if (isDone) {
+  if (showResults) {
     const res = evaluateTutorial(tutHistory);
-    const tableRows = res.rows.map(r => (
-      `<tr>` +
-      `<td><strong>${escape(r.name)}</strong></td>` +
-      `<td>${escape(r.before)}</td>` +
-      `<td>${escape(r.after)}</td>` +
-      `<td>${escape(r.meaning)}</td>` +
-      `</tr>`
+    const compareCards = res.rows.map(r => (
+      `<div class="tutCompareRow">` +
+      `<div class="tutCompareName"><strong>${escape(r.name)}</strong><span class="tutCutoffPair">${escape(r.cutoffBefore)} → ${escape(r.cutoffAfter)}</span></div>` +
+      `<dl class="tutCompareMetrics">` +
+      `<div><dt>Before</dt><dd>${escape(r.before)}</dd></div>` +
+      `<div><dt>After</dt><dd>${escape(r.after)}</dd></div>` +
+      `</dl>` +
+      `<p class="tutCompareMeaning">${escape(r.meaning)}</p>` +
+      `</div>`
     )).join('');
     const techList = res.rows.map(r => `<li><strong>${escape(r.name)}:</strong> ${escape(r.tech)}</li>`).join('');
+    const bannerTitle = isComplete
+      ? 'Practice results (simulated only)'
+      : `Partial preview · ${tutHistory.length} of ${tutSteps.length} answered (simulated only)`;
+    const bannerCopy = isComplete
+      ? `Calculated from all ${tutHistory.length} answers using the exact same calibration engine as Study Cycle 1. No Study records, Pi files, or heater controls were changed.`
+      : `Calculated from your ${tutHistory.length} answers so far. Unanswered checks keep their starting defaults until you resume.`;
+    const resumeBtn = !isComplete
+      ? `<button type="button" class="primary" id="tutResume">Resume at step ${tutIndex + 1}</button>`
+      : '';
+    const studyBtnClass = isComplete ? 'primary' : '';
 
     bodyHtml = `
       <div class="tutResults">
-        <div class="tutResultBanner">
-          <h2>Practice results (simulated only)</h2>
-          <p>Calculated from your ${tutHistory.length} answers using the exact same calibration engine as Study Cycle 1. No Study records, Pi files, or heater controls were changed.</p>
+        <div class="tutResultBanner ${isComplete ? '' : 'partial'}">
+          <h2 class="tutResultsTitle" tabindex="-1">${escape(bannerTitle)}</h2>
+          <p>${escape(bannerCopy)}</p>
         </div>
-        <div class="piTableWrap">
-          <table class="piTable">
-            <thead>
-              <tr><th>Detection</th><th>Before</th><th>After</th><th>What changed</th></tr>
-            </thead>
-            <tbody>${tableRows}</tbody>
-          </table>
+        ${renderFrameADemoHtml(res.frameADemo, tutDemoMode)}
+        <div class="tutCompareList" aria-label="Before and after calibration comparison">
+          ${compareCards}
         </div>
-        <p class="tutExample">${escape(res.numericalExample)}</p>
-        <p class="hint">Practice uses synthetic drawings and teaching tones, not real chick recordings. Approving and exporting a deployable v3 JSON file is only allowed in <strong>Study → Cycle 1</strong> with a real Pi bundle.</p>
+        <p class="hint">Practice uses synthetic drawings and teaching tones, not real flock recordings. Approving and exporting a deployable v3 JSON file is only allowed in <strong>Study → Cycle 1</strong> with a real Pi bundle.</p>
         <details class="piDetails">
           <summary>View technical details</summary>
           <ul class="tutTechList">${techList}</ul>
           <p class="hint">Notes: Clumping and dispersion are evaluated independently on Clark–Evans R; Chick count and Chick box share one Eyes cutoff (box labels break ties only, no model retraining); Chick sound ratio gates clips before 3-of-5 distress voting (≥ 85% recall floor). Camera and microphone never control the heater.</p>
         </details>
         <div class="tutFooterActions">
-          <button type="button" id="tutUndo">Undo last answer</button>
-          <button type="button" id="tutRestart">Restart practice</button>
-          <button type="button" class="primary" id="tutGoStudy">Go to Study (Cycle 1)</button>
+          ${resumeBtn}
+          <button type="button" id="tutUndo" ${tutHistory.length ? '' : 'disabled'}>Undo last answer</button>
+          <button type="button" id="tutRestart" ${tutHistory.length ? '' : 'disabled'}>${tutRestartArmed ? 'Confirm restart?' : 'Restart practice'}</button>
+          <button type="button" class="${studyBtnClass}" id="tutGoStudy">Go to Study (Cycle 1)</button>
         </div>
       </div>
     `;
@@ -658,7 +848,7 @@ export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
       mediaHtml = `
         <div class="tutMedia">
           ${tutorialSceneSvg(curStep.scene, hl)}
-          <p class="hint">${escape(curStep.scene.title)} · ${escape(curStep.scene.caption)}</p>
+          <p class="tutCaption"><strong>${escape(curStep.scene.title)}</strong> · ${escape(curStep.scene.caption)}</p>
         </div>
       `;
     } else if (curStep.clip) {
@@ -666,8 +856,9 @@ export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
       tutAudioUrl = URL.createObjectURL(blob);
       mediaHtml = `
         <div class="tutMedia sound">
-          <audio controls preload="metadata" src="${tutAudioUrl}"></audio>
-          <p class="hint">${escape(curStep.clip.title)} · ${escape(curStep.clip.hint)}</p>
+          <div class="tutAudioBadge">Synthetic audio clip · ${escape(curStep.clip.title)}</div>
+          <audio controls preload="metadata" src="${tutAudioUrl}" aria-label="${escape(curStep.clip.title)}"></audio>
+          <p class="tutCaption">${escape(curStep.clip.hint)}</p>
         </div>
       `;
     }
@@ -678,14 +869,14 @@ export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
         `<button type="button" class="tapBtn" data-tut-val="${n}">${n}</button>`
       )).join('');
       controlsHtml = `
-        <div class="tapGrid">
+        <div class="tapGrid tutNumGrid">
           ${nums}
           <button type="button" class="tapBtn tapBtnWarn" data-tut-val="uncertain">Uncountable</button>
         </div>
       `;
     } else {
       controlsHtml = `
-        <div class="tapChoices">
+        <div class="tapChoices tutChoiceGrid">
           <button type="button" class="tapBtn" data-tut-val="yes">Yes</button>
           <button type="button" class="tapBtn" data-tut-val="no">No</button>
           <button type="button" class="tapBtn tapBtnWarn" data-tut-val="uncertain">Uncertain</button>
@@ -694,21 +885,27 @@ export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
     }
 
     bodyHtml = `
-      <div class="tutQuestionCard">
-        <div class="tutStepMeta">
-          <span>Step ${tutIndex + 1} of ${tutSteps.length} · ${escape(chInfo.label)}</span>
-          <span aria-live="polite">${tutHistory.length} answered</span>
+      <div class="tutDesk">
+        <div class="tutDeskHeader">
+          <div class="tutStepMeta">
+            <span>Step ${tutIndex + 1} of ${tutSteps.length} · ${escape(chInfo.label)}</span>
+            <span aria-live="polite">${tutHistory.length} answered</span>
+          </div>
+          <h2 class="tutPrompt" tabindex="-1">${escape(curStep.prompt)}</h2>
+          <p class="tutHint">${escape(chInfo.hint)}</p>
         </div>
-        <h2 class="tutPrompt" tabindex="-1">${escape(curStep.prompt)}</h2>
-        <p class="hint">${escape(chInfo.hint)}</p>
-        ${mediaHtml}
-        <div class="tapBlock">
-          ${controlsHtml}
+        <div class="tutDeskMedia">
+          ${mediaHtml}
         </div>
-        <div class="tutFooterActions">
-          <button type="button" id="tutUndo" ${tutHistory.length ? '' : 'disabled'}>Undo</button>
-          <button type="button" id="tutRestart" ${tutHistory.length ? '' : 'disabled'}>Restart</button>
-          <button type="button" id="tutSkipResults">Preview results so far</button>
+        <div class="tutDeskControls">
+          <div class="tapBlock tutTapBlock">
+            ${controlsHtml}
+          </div>
+          <div class="tutFooterActions">
+            <button type="button" id="tutUndo" ${tutHistory.length ? '' : 'disabled'}>Undo</button>
+            <button type="button" id="tutSkipResults" ${tutHistory.length ? '' : 'disabled'}>Preview results (${tutHistory.length})</button>
+            <button type="button" id="tutRestart" class="tutSubtleBtn" ${tutHistory.length ? '' : 'disabled'}>${tutRestartArmed ? 'Confirm restart?' : 'Restart'}</button>
+          </div>
         </div>
       </div>
     `;
@@ -716,38 +913,41 @@ export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
 
   host.innerHTML = `
     <div class="tutShell">
-      <div class="tutTopBar">
-        <div>
-          <strong>Guided Practice · All 5 calibration checks</strong>
-          <p>Synthetic rehearsal only — no real settings, Study data, or heater controls can be changed here.</p>
-        </div>
-        <div class="tutModeLinks">
-          <button type="button" id="tutOpenPi">Open Pi bundle</button>
-          <button type="button" id="tutLegacyBtn">Legacy 2-score sandbox</button>
-        </div>
+      ${railHtml}
+      <div class="tutMain">
+        ${bodyHtml}
       </div>
-      <div class="piReviewerBar">
-        <label for="tutReviewer">Reviewer name <span>(optional in Practice, kept for this browser session only)</span>
-          <input id="tutReviewer" maxlength="60" autocomplete="off" placeholder="Your name or initials" value="${escape(reviewer)}">
-        </label>
-        <button type="button" id="tutSaveReviewer">${reviewer ? 'Update name' : 'Save name'}</button>
-      </div>
-      <div class="tutLayout">
-        <aside class="tutSidebar" aria-label="Practice chapters">
-          ${progressItems}
-        </aside>
-        <div class="tutMain">
-          ${bodyHtml}
+      <details class="tutOptions" id="tutOptions" ${tutOptionsOpen ? 'open' : ''}>
+        <summary>Practice options${reviewer ? ` · Reviewer: ${escape(reviewer)}` : ''}</summary>
+        <div class="tutOptionsBody">
+          <div class="tutReviewerRow">
+            <label for="tutReviewer">Reviewer name <span>(optional, kept for this session only)</span>
+              <input id="tutReviewer" maxlength="60" autocomplete="off" placeholder="Your name or initials" value="${escape(reviewer)}">
+            </label>
+            <button type="button" id="tutSaveReviewer">${reviewer ? 'Update name' : 'Save name'}</button>
+          </div>
+          <div class="tutModeLinks">
+            <button type="button" id="tutOpenPi">Open Pi bundle (practice)</button>
+            <button type="button" id="tutLegacyBtn">Legacy 2-score sandbox</button>
+          </div>
         </div>
-      </div>
+      </details>
     </div>
   `;
+
+  const optsEl = host.querySelector('#tutOptions');
+  optsEl?.addEventListener('toggle', () => {
+    tutOptionsOpen = optsEl.open;
+  });
 
   const revInput = host.querySelector('#tutReviewer');
   const saveRev = () => {
     setSessionReviewer(revInput?.value || '');
+    const savedName = getSessionReviewer();
     const btn = host.querySelector('#tutSaveReviewer');
-    if (btn) btn.textContent = getSessionReviewer() ? 'Update name' : 'Save name';
+    if (btn) btn.textContent = savedName ? 'Update name' : 'Save name';
+    const sum = optsEl?.querySelector('summary');
+    if (sum) sum.textContent = savedName ? `Practice options · Reviewer: ${savedName}` : 'Practice options';
   };
   host.querySelector('#tutSaveReviewer')?.addEventListener('click', saveRev);
   revInput?.addEventListener('change', saveRev);
@@ -762,46 +962,58 @@ export function renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi}) {
     onSwitchToStudy?.();
   });
 
+  const rerender = (focusTarget = null) => {
+    renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi});
+    if (focusTarget) {
+      host.querySelector(focusTarget)?.focus({preventScroll: true});
+    }
+  };
+
   host.querySelector('#tutUndo')?.addEventListener('click', () => {
     if (!tutHistory.length) return;
-    const prev = tutHistory.pop();
-    tutIndex = prev.stepIndex;
-    renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi});
-    host.querySelector('.tutPrompt')?.focus();
+    undoTutorialStep();
+    rerender('.tutPrompt');
   });
 
   host.querySelector('#tutRestart')?.addEventListener('click', () => {
+    if (!tutHistory.length) return;
+    if (!tutRestartArmed) {
+      tutRestartArmed = true;
+      rerender('#tutRestart');
+      return;
+    }
     resetTutorialState();
-    renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi});
-    host.querySelector('.tutPrompt')?.focus();
+    rerender('.tutPrompt');
   });
 
   host.querySelector('#tutSkipResults')?.addEventListener('click', () => {
-    tutIndex = tutSteps.length;
-    renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi});
+    if (!tutHistory.length) return;
+    previewTutorialResults();
+    rerender('.tutResultsTitle');
   });
 
-  if (curStep) {
+  host.querySelector('#tutResume')?.addEventListener('click', () => {
+    resumeTutorial();
+    rerender('.tutPrompt');
+  });
+
+  host.querySelectorAll('[data-tut-demo]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setTutorialDemoMode(btn.getAttribute('data-tut-demo'));
+      rerender(`[data-tut-demo="${tutDemoMode}"]`);
+    });
+  });
+
+  if (!showResults && curStep) {
     host.querySelectorAll('[data-tut-val]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const raw = btn.getAttribute('data-tut-val');
-        let value = 'uncertain';
-        if (raw === 'yes') value = true;
-        else if (raw === 'no') value = false;
-        else if (raw !== 'uncertain') value = Number(raw);
-
-        tutHistory.push({
-          stepIndex: tutIndex,
-          sensor: curStep.sensor,
-          key: curStep.key,
-          subcheck: curStep.subcheck,
-          boxIndex: curStep.boxIndex,
-          value,
-        });
-        tutIndex++;
-        renderTutorial({onSwitchToStudy, onSwitchToLegacy, onOpenPi});
-        host.querySelector('.tutPrompt')?.focus();
+        answerTutorialStep(btn.getAttribute('data-tut-val'));
+        rerender(tutIndex >= tutSteps.length ? '.tutResultsTitle' : '.tutPrompt');
       });
     });
+  }
+
+  if (preserveFocus) {
+    host.querySelector(showResults ? '.tutResultsTitle' : '.tutPrompt')?.focus({preventScroll: true});
   }
 }

@@ -157,13 +157,17 @@ async function apply(action, original=run()) {
 }
 
 function protocol(r) {
-  $('protocol').innerHTML=simulated ? '<div class="notice"><strong>Simulated &amp; practice workspace</strong>Rehearse with 12 virtual chicks or a local Pi practice bundle (<code>cycles: []</code>). Practice changes stay out of your study and cannot export deployable config v3.</div>' :
+  $('protocol').innerHTML=simulated ? '<div class="notice"><strong>Practice mode</strong>Simulated examples. No changes to Study or heater settings.</div>' :
     `<div class="stages">${[1,2,3,4].map(c=>`<div class="stage ${c===r.cycle?'current':''}" ${c===r.cycle?'aria-current="step"':''}><b>${c}</b><strong>${stages[c]}</strong><small>12 chicks · ${c<r.cycle?'Complete':c===1?'Review':r.frozen?'Frozen':'Locked'}</small></div>`).join('')}</div>`;
 }
 
 function renderHistory(r) {
   const records = [...r.events].reverse();
-  $('ledger').innerHTML=`<h2>${simulated?'Practice':'Study'} records</h2><p>${records.length ? 'Most recent first. Backups include all study batches and decisions.' : 'No decisions yet. Import a batch or Pi bundle to start the study.'}</p>` + records.map(e=>{
+  const scopeLabel = simulated ? 'Practice (simulated)' : `Study · Cycle ${r.cycle} of 4`;
+  $('ledger').innerHTML =
+    `<div class="ledgerHead"><div><h2>${simulated?'Practice':'Study'} records</h2><p>${records.length ? `${records.length} recorded ${records.length===1?'event':'events'} · Most recent first. Back up regularly; media files stay outside backups.` : 'No decisions yet. Import a Pi bundle or legacy batch in Study to start recording.'}</p></div>` +
+    `<div class="ledgerActions"><span class="scopePill ${simulated?'practice':'study'}">${escape(scopeLabel)}</span><button type="button" id="historyBack">Back to calibration</button></div></div>` +
+    (records.length ? records.map(e=>{
     if(e.type==='label') {
       const what=e.sensor==='eyes'?`Box #${e.index+1} · count ${e.previousCount} → ${e.manualCount}`:`Distress ${e.previousDistress?'yes':'no'} → ${e.distress?'yes':'no'}`;
       return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${name(e.sensor)} · ${escape(e.label)} · ${pct(e.score)}</strong><p>${stages[e.cycle]} · ${escape(e.batchId)} / ${escape(e.windowId)} · ${escape(e.reviewer)}</p><p>${what}</p></div></article>`;
@@ -185,7 +189,8 @@ function renderHistory(r) {
     }
     const heading = e.sensor ? `${name(e.sensor)} ${e.type}` : e.type==='advance'? `Entered cycle ${e.cycle+1} · settings frozen` : 'Batch loaded';
     return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${heading}</strong><p>${stages[e.cycle]} · ${escape(e.batchId || e.batchSha?.slice(0,12) || '')}${e.reviewer ? ' · '+escape(e.reviewer):''}</p>${e.proposal?`<p>Current ${cutoff(e.active.threshold)}, proposed ${cutoff(e.proposal.threshold)} · ${e.sensor==='eyes'?'MAE':'F1'} ${metric(e.sensor,e.proposal.value)}${e.sensor==='ears'?' · Recall '+metric('ears',e.proposal.recall):''}</p>`:''}${e.results ? `<p>Frozen MAE ${metric('eyes',e.results.eyes.value)} · F1 ${metric('ears',e.results.ears.value)} · Recall ${metric('ears',e.results.ears.recall)}</p>` : ''}${e.note?`<p>${escape(e.note)}</p>`:''}</div></article>`;
-  }).join('');
+  }).join('') : `<div class="ledgerEmpty"><p>Records stay locally in this browser. Use <strong>Back up records</strong> in the top bar before clearing browser data.</p></div>`);
+  $('historyBack').onclick = () => switchView(simulated, false);
 }
 
 function paint() {
@@ -251,6 +256,7 @@ function render() {
   if(history) return renderHistory(r);
 
   if (simulated && !piMode && guidedPractice) {
+    $('toolbar').hidden = true;
     $('analysis').hidden = true;
     $('piPanel').hidden = true;
     $('blank').hidden = true;
@@ -258,12 +264,8 @@ function render() {
     $('advance').innerHTML = '';
     clearPreview();
     clearPiPreview();
-    $('batch').textContent = 'Guided Practice · 5-check walkthrough';
-    $('description').textContent = 'Synthetic rehearsal · never changes Study records or heater settings';
-    $('load').textContent = 'Legacy 2-score sandbox';
-    $('load').className = '';
-    $('openPi').className = '';
     $('export').disabled = true;
+    $('export').hidden = true;
     $('export').title = 'Practice mode cannot export deployable settings. Use Study → Cycle 1.';
     renderTutorial({
       onSwitchToStudy: () => switchView(false, false),
@@ -278,22 +280,27 @@ function render() {
   }
 
   $('tutorial').hidden = true;
-  $('load').textContent = simulated ? (piMode ? 'Back to guided practice' : 'Guided 5-check practice') : 'Import legacy JSON';
-  $('load').className='';
+  $('toolbar').hidden = false;
+  $('export').hidden = simulated;
+  $('load').textContent = simulated ? (piMode ? 'Back to Guided Practice' : 'Back to Guided Practice') : 'Import legacy JSON';
+  $('load').className = '';
   $('openPi').className = simulated ? '' : 'primary';
+
+  const hasLoadedBatch = piMode ? Boolean(piCur && !piCur.missingRaw) : Boolean(batch);
 
   if (piMode) {
     $('analysis').hidden = true;
     clearPreview();
     if (!piCur || piCur.missingRaw) {
+      $('toolbar').hidden = !simulated;
       $('piPanel').hidden = true;
       $('blank').hidden = false;
       $('batch').textContent = `Cycle ${r.cycle} · ${stages[r.cycle]} (Pi bundle)`;
       $('description').textContent = `48 chicks across four cohorts of 12 · Cycle ${r.cycle} of 4`;
       const frozenVer = r.pi?.approved?.config?.schema === 'thermohuddle.config.v2' ? 'config v2' : 'config v3';
       $('blank').innerHTML = piCur?.missingRaw
-        ? `<h2>Reattach local Pi bundle folder</h2><p>Saved labels for bundle <code>${escape(piCur.batchSha.slice(0,12))}…</code> are preserved in this browser. Click <strong>Open Pi bundle</strong> and select the same local folder to resume reviewing.</p>`
-        : `<h2>${r.frozen ? `Calibration frozen (${frozenVer})` : 'Open your Pi bundle folder'}</h2><p>${r.frozen ? `Approved SHA-256 <code>${escape(r.pi?.approved?.sha256?.slice(0,12) || '')}…</code>. Click <strong>Open Pi bundle</strong> to load Cycle ${r.cycle} holdout data for paired evaluation.` : 'Click <strong>Open Pi bundle</strong> to select a local folder from <code>tools/calibration_bundle.py</code>.'}</p>`;
+        ? `<h2>Reattach local Pi bundle folder</h2><p>Saved labels for bundle <code>${escape(piCur.batchSha.slice(0,12))}…</code> are preserved in this browser. Select the same local folder to resume reviewing.</p><div class="blankActions"><button type="button" class="primary" data-blank-action="openPi">Open Pi bundle</button></div><p class="hint">Files stay on this device and are SHA-256 verified before labeling.</p>`
+        : `<h2>${r.frozen ? `Calibration frozen (${frozenVer})` : `Cycle ${r.cycle} · Open your Pi bundle folder`}</h2><p>${r.frozen ? `Approved SHA-256 <code>${escape(r.pi?.approved?.sha256?.slice(0,12) || '')}…</code>. Load Cycle ${r.cycle} holdout data for paired evaluation.` : 'Select a local folder from <code>tools/calibration_bundle.py</code> to begin blind 5-check review.'}</p><div class="blankActions"><button type="button" class="primary" data-blank-action="openPi">Open Pi bundle</button></div><p class="hint">Files stay on this device. No heater or hardware commands are sent from this website.</p>`;
     } else {
       $('blank').hidden = true;
       $('piPanel').hidden = false;
@@ -452,11 +459,25 @@ function render() {
     $('analysis').hidden=!batch; $('blank').hidden=!!batch;
     chartData=null;
     if(batch) analysis(r,batch);
-    else $('blank').innerHTML=`<h2>${r.frozen?'Calibration frozen':'Import a Pi bundle or legacy batch'}</h2><p>${r.frozen?`Eyes ${cutoff(r.frozen.eyes)} · Ears ${cutoff(r.frozen.ears)}. Load Cycle ${r.cycle} observations for evaluation only.`:'Click <strong>Open Pi bundle</strong> for a real Raspberry Pi capture folder, or <strong>Import legacy JSON</strong> for single-score Hermes v1 batches.'}</p>`;
+    else {
+      $('toolbar').hidden = !simulated;
+      $('blank').innerHTML =
+        `<h2>${r.frozen ? `Cycle ${r.cycle} · Calibration frozen` : `Cycle ${r.cycle} · ${stages[r.cycle]}`}</h2>` +
+        `<p>${r.frozen ? `Eyes ${cutoff(r.frozen.eyes)} · Ears ${cutoff(r.frozen.ears)}. Load Cycle ${r.cycle} observations for evaluation only.` : 'Start by opening a Raspberry Pi capture folder (5-check blind review) or importing a legacy Hermes JSON batch.'}</p>` +
+        `<div class="blankActions"><button type="button" class="primary" data-blank-action="openPi">Open Pi bundle</button><button type="button" data-blank-action="importLegacy">Import legacy JSON</button></div>` +
+        `<p class="hint">All media and study records stay in this browser. Back up records regularly; no heater commands are ever sent from this site.</p>`;
+    }
   }
 
+  $('blank').querySelectorAll('[data-blank-action]').forEach(btn => {
+    btn.onclick = () => {
+      if (btn.dataset.blankAction === 'openPi') $('openPi').click();
+      else if (btn.dataset.blankAction === 'importLegacy') $('load').click();
+    };
+  });
+
   $('advance').innerHTML='';
-  if (!simulated && r.cycle<4) {
+  if (!simulated && r.cycle<4 && hasLoadedBatch) {
     const nextLabel = r.cycle===1 ? 'Freeze and start cycle 2' : `Start cycle ${r.cycle+1}`;
     const promptCopy = r.cycle===1
       ? 'Approve both Eyes and Ears on Cycle 1 to export config and freeze for Cycles 2–4.'
