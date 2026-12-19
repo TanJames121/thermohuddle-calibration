@@ -48,19 +48,18 @@
         <div id="verdict"></div>
       </section>
     </div>
+    <section id="tutorial" hidden aria-label="Guided practice tutorial"></section>
     <div id="piPanel" hidden></div>
     <div id="blank" hidden></div>
     <div id="advance"></div>
-    <details id="filesGuide"><summary>How to review Pi bundles and local photos/clips</summary>
-      <p>Use <strong>Open Pi bundle</strong> to choose a local folder created by <code>tools/calibration_bundle.py</code> (containing <code>batch.json</code> and <code>media/</code>). Files stay on this device and every photo/WAV is SHA-256 verified before labeling. Practice mode accepts practice bundles (<code>cycles: []</code>) for rehearsal only; Study mode requires a matching cycle bundle (Cycles 1–4).</p>
-      <p>Capture on the Pi with <code>--approved-config</code>, <code>--score-floor 0.05</code> (across all cycles for paired evaluation), and <code>--window-s 5</code> (or consecutive clips) so Ears <code>k</code>-of-<code>n</code> voting has contiguous 1 s windows. Note that <code>th_audiod.py --offline</code> masks fan state, so real Cycle 1–4 runs must use MQTT without <code>--offline</code>.</p>
-      <p>Eyes priority review queues detections strictly below 70% confidence; switch to <strong>All</strong> to inspect every frame including zero-detection frames. Legacy single-score Hermes JSON batches remain supported via <strong>Import JSON</strong> and <strong>Attach media</strong>, where files are matched by window ID.</p>
-      <p>There’s no live feed here and no cloud upload. Reattach the bundle folder after reloading to continue reviewing; saved labels and approved settings persist in this browser.</p>
+    <details id="filesGuide"><summary>Quick workflow: Open Pi bundle → 5 blind checks → Paste into ThermoHuddle</summary>
+      <p><strong>1. Open Pi bundle</strong> → pick the folder from <code>tools/calibration_bundle.py</code> (contains <code>batch.json</code> and <code>media/</code>; captured on the Pi with <code>--approved-config</code>, <code>--score-floor 0.05</code>, mapped ArUco points, and contiguous <code>--window-s 5</code> MQTT audio) → <strong>2. Enter your name once</strong> (session-only) → <strong>3. Tap answers across all 5 checks</strong> (Count, Clumping &amp; Dispersion, Chick Box, Chick Sound, Distress — auto-saves and advances, with Undo) → <strong>4. Approve &amp; Export v3 JSON</strong> → <strong>5. Paste into the ThermoHuddle main app</strong> (Pi-local operator mode).</p>
+      <p>Files stay on this device and every photo/WAV is SHA-256 verified before labeling. No live device or heater commands are ever sent from this website.</p>
     </details>
     <details id="guide"><summary>Calibration method, 4-cycle protocol &amp; formats</summary>
       <p>The study uses <strong>48 chicks across 4 cycles of 12</strong>: Cycle 1 (Calibration, in-sample) followed by Cycles 2–4 (Validation, Replication, Confirmation) with frozen parameters.</p>
-      <p><strong>Pi bundle (<code>thermohuddle.batch.v1</code>):</strong> Eyes selects from the pre-registered coarse grid (<code>0.30, 0.35, 0.40, 0.45, 0.50</code>, default baseline <code>0.40</code>) by minimum MAE, with an exploratory <code>0.01</code> sweep shown separately. Ears replays <code>k</code>-of-<code>n</code> voting over contiguous 1 s windows and maximizes F1 subject to recall &ge; 85% across unmasked positive and negative clips. Approving Cycle 1 produces an immutable <code>thermohuddle.config.v2</code> file and exact UTF-8 SHA-256 digest for <code>pipeline/calibration_config.py activate</code>.</p>
-      <p><strong>Legacy Hermes JSON (<code>hermes.calibration.v1</code>):</strong> Kept for backward compatibility and single-score practice simulations (<a href="./hermes-example.json" download>Download example JSON</a>). Legacy <code>thermohuddle.config.v1</code> exports are not deployable to the Pi v2 config loader.</p>
+      <p><strong>Pi bundle (<code>thermohuddle.batch.v1</code>):</strong> Evaluates 5 independent blind checks: (1) Chick Count MAE on the pre-registered coarse grid (<code>0.30, 0.35, 0.40, 0.45, 0.50</code>, default baseline <code>0.40</code>, plus an exploratory <code>0.01</code> sweep shown separately), (2) Clumping &amp; Dispersion sensitivity (Clark–Evans <code>R</code> tuned independently), (3) Candidate-box Chick vs. Not-Chick F1 tie-break, (4) Chick vocalization vs. ambient noise ratio gate, and (5) Distress F1 via contiguous <code>k</code>-of-<code>n</code> voting subject to recall &ge; 85%. Approving Cycle 1 produces an immutable <code>thermohuddle.config.v3</code> file and exact UTF-8 SHA-256 digest for the Pi-local ThermoHuddle importer or <code>pipeline/calibration_config.py activate</code>.</p>
+      <p><strong>Legacy Hermes JSON (<code>hermes.calibration.v1</code>):</strong> Kept for backward compatibility and single-score practice simulations (<a href="./hermes-example.json" download>Download example JSON</a>). Legacy <code>thermohuddle.config.v1</code> exports are not deployable to the Pi v2/v3 config loader.</p>
     </details>
   </div>
   <section id="ledger" hidden aria-label="Decision history"></section>

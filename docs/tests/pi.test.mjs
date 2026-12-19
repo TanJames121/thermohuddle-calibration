@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseBatch, digest, evaluate, voteScores, approve, pinned, verifyMedia} from '../pi.js';
+import {parseBatch, digest, evaluate, voteScores, approve, pinned, verifyMedia, piDecisionVersionLabel, describePiTap} from '../pi.js';
 
 const PARENT_SHA = 'a'.repeat(64);
 const BATCH_SHA = 'b'.repeat(64);
@@ -322,7 +322,7 @@ test('evaluate runs coarse 0.30..0.50 grid + 0.01 exploratory sweep without auto
   assert.equal(emptyEv.ears.proposal, null);
 });
 
-test('approve produces exact config.v2 schema + UTF-8 SHA-256 and enforces C1 + reviewer + both sensors', async () => {
+test('approve produces exact config.v3 schema + UTF-8 SHA-256 and enforces C1 + reviewer + both sensors', async () => {
   const b = parseBatch(makeBundle({cycle: 1}), 1);
   const labels = {
     eyes: {v0: {manualCount: 1, label: 'Chick'}, v1: {manualCount: 0, label: 'Chick'}, v2: {manualCount: 2, label: 'Chick'}},
@@ -344,8 +344,8 @@ test('approve produces exact config.v2 schema + UTF-8 SHA-256 and enforces C1 + 
     note: 'Cycle 1 approved',
   }, 'JT', BATCH_SHA);
 
-  assert.equal(res.config.schema, 'thermohuddle.config.v2');
-  assert.equal(res.config.version, 2);
+  assert.equal(res.config.schema, 'thermohuddle.config.v3');
+  assert.equal(res.config.version, 3);
   assert.equal(res.config.parent_sha256, PARENT_SHA);
   assert.equal(res.config.source.cycle, 1);
   assert.equal(res.config.source.batch_sha256, BATCH_SHA);
@@ -356,11 +356,122 @@ test('approve produces exact config.v2 schema + UTF-8 SHA-256 and enforces C1 + 
   assert.equal(res.config.ears.fan_blank_s, 480);
   assert.equal(res.config.ears.quiet_floor_db, -52);
   assert.equal(res.config.eyes.lighting.min_mean_luma, 18);
+  assert.deepEqual(res.config.behavior, {
+    clumping_r_max: 0.75,
+    dispersion_r_min: 1.15,
+    voice_ratio_min: 0.20,
+  });
   assert.equal(Object.hasOwn(res.config, 'sha256'), false);
 
   const recomputed = await digest(res.json);
   assert.equal(res.sha256, recomputed);
   assert.match(res.sha256, /^[0-9a-f]{64}$/);
+});
+
+test('5-check evaluation tunes box tie-break, clumping, dispersion, voice ratio, and excludes legacyUnblinded', async () => {
+  const clumpPts = [[50, 40], [52, 40], [51, 42], [53, 41]];       // very tight R (~0.08)
+  const midTightPts = [[40, 30], [51, 30], [45, 40], [56, 40]];     // moderate-tight R (~0.45..0.82)
+  const midPts = [[20, 20], [50, 20], [20, 60], [50, 60]];          // normal/spread R (~1.1)
+  const spreadPts = [[8, 8], [92, 8], [8, 72], [92, 72]];           // far wall spread R (>1.35)
+
+  const mkBoxes = (scores) => scores.map((s, idx) => [idx * 10, idx * 10, idx * 10 + 15, idx * 10 + 15, s, 0]);
+  const vRec = (i, scores, pts, extra = {}) => {
+    const rec = makeVisionRecord(i, {scoredBoxes: mkBoxes(scores), ...extra});
+    rec.prediction.scored_points_cm = pts;
+    return rec;
+  };
+  const aRec = (i, {probs, ratio, peakHz = 3100, levelDb = -38.5, cycle = 1, configSha = PARENT_SHA}) => {
+    const rec = makeAudioRecord(i, {probs, levelDb, cycle, configSha});
+    rec.prediction.distress_ratio = ratio;
+    rec.prediction.peak_hz = peakHz;
+    return rec;
+  };
+
+  // Mismatched scored_points_cm length is strictly rejected at parseBatch time
+  const badBundle = makeBundle({
+    cycle: 1,
+    vision: [
+      (() => {
+        const bad = makeVisionRecord(0, {scoredBoxes: mkBoxes([0.90, 0.85, 0.80])});
+        bad.prediction.scored_points_cm = [[10, 10]];
+        return bad;
+      })(),
+    ],
+  });
+  assert.throws(() => parseBatch(badBundle, 1), /scored_points_cm length must match scored_boxes/i);
+
+  const bundle = makeBundle({
+    cycle: 1,
+    vision: [
+      vRec(0, [0.90, 0.85, 0.80, 0.78], clumpPts),
+      vRec(1, [0.90, 0.85, 0.80, 0.78], midTightPts),
+      vRec(2, [0.90, 0.85, 0.80, 0.78], midPts),
+      vRec(3, [0.90, 0.85, 0.80, 0.78], spreadPts),
+      vRec(4, [0.90, 0.85, 0.80, 0.78], clumpPts),
+    ],
+    audio: [
+      aRec(0, {probs: [0.95, 0.94, 0.93, 0.10, 0.10], ratio: 0.45}),
+      aRec(1, {probs: [0.92, 0.91, 0.90, 0.10, 0.10], ratio: 0.35}),
+      aRec(2, {probs: [0.10, 0.10, 0.10, 0.10, 0.10], ratio: 0.25}),
+      aRec(3, {probs: [0.10, 0.10, 0.10, 0.10, 0.10], ratio: 0.12}),
+      aRec(4, {probs: [0.95, 0.95, 0.95, 0.10, 0.10], ratio: 0.50, peakHz: 600}), // out of 1200-5500 Hz band
+    ],
+  });
+  const b = parseBatch(bundle, 1);
+  const labels = {
+    eyes: {
+      v0: {manualCount: 4, clumped: true, dispersed: false, boxes: {0: true, 1: true, 2: true, 3: true}},
+      v1: {manualCount: 4, clumped: true, dispersed: false, boxes: {0: true, 1: true, 2: true, 3: true}},
+      v2: {manualCount: 4, clumped: false, dispersed: false},
+      v3: {manualCount: 4, clumped: false, dispersed: true},
+      v4: {manualCount: 3, clumped: true, dispersed: false, legacyUnblinded: true},
+    },
+    ears: {
+      a0: {chickVoice: true, distress: true, label: 'Distress'},
+      a1: {chickVoice: true, distress: true, label: 'Distress'},
+      a2: {chickVoice: false, distress: false, label: 'Not distress'},
+      a3: {chickVoice: false, distress: false, label: 'Not distress'},
+      a4: {chickVoice: false, distress: false, label: 'Not distress'},
+    },
+  };
+  const ev = evaluate(b, labels, {eyesBaseline: 0.40, voteK: 3, voteN: 5});
+  assert.equal(ev.eyes.scored, 4); // v4 excluded via legacyUnblinded
+  assert.equal(ev.clumping.insufficientEvidence, false);
+  assert.equal(ev.dispersion.insufficientEvidence, false);
+  assert.equal(ev.voice.insufficientEvidence, false);
+  assert.equal(ev.voice.proposal.threshold, 0.30); // separates 0.35/0.45 from 0.25/0.12
+
+  const res = await approve(b, labels, {eyesBaseline: 0.40, voteK: 3, voteN: 5}, 'JT', BATCH_SHA);
+  assert.equal(res.config.behavior.voice_ratio_min, 0.30);
+  assert.ok(res.config.behavior.clumping_r_max < res.config.behavior.dispersion_r_min);
+
+  // Frozen holdout paired spatial intersection check
+  const c2 = parseBatch(makeBundle({
+    cycle: 2,
+    configSha: res.sha256,
+    vision: [
+      vRec(0, [0.90, 0.85, 0.80, 0.78], clumpPts, {cycle: 2, configSha: res.sha256}),
+      vRec(1, [0.90, 0.85, 0.80, 0.78], spreadPts, {cycle: 2, configSha: res.sha256}),
+    ],
+    audio: [
+      aRec(0, {probs: [0.95, 0.94, 0.93, 0.10, 0.10], ratio: 0.45, cycle: 2, configSha: res.sha256}),
+      aRec(1, {probs: [0.10, 0.10, 0.10, 0.10, 0.10], ratio: 0.12, cycle: 2, configSha: res.sha256}),
+    ],
+  }), 2, res.sha256);
+  const c2Labels = {
+    eyes: {
+      v0: {manualCount: 4, clumped: true, dispersed: false},
+      v1: {manualCount: 4, clumped: false, dispersed: true},
+    },
+    ears: {
+      a0: {chickVoice: true, distress: true, label: 'Distress'},
+      a1: {chickVoice: false, distress: false, label: 'Not distress'},
+    },
+  };
+  const hold = evaluate(c2, c2Labels, {}, res.config);
+  assert.equal(hold.clumping.paired.n, 2);
+  assert.equal(hold.dispersion.paired.n, 2);
+  assert.equal(hold.voice.paired.n, 2);
 });
 
 test('evaluate in frozen holdout (C2-C4) computes paired baseline vs calibrated on same intersection', async () => {
@@ -392,4 +503,19 @@ test('digest and verifyMedia validate exact UTF-8 and binary file SHA-256', asyn
   const fakeFile = new Blob(['hello']);
   await verifyMedia(fakeFile, helloSha);
   await assert.rejects(() => verifyMedia(fakeFile, '0'.repeat(64)), /hash|mismatch|integrity/i);
+});
+
+test('piDecisionVersionLabel and describePiTap preserve legacy v2 labels and dual/uncertain taps', () => {
+  assert.equal(piDecisionVersionLabel({type: 'pi-approved', cycle: 1, reviewer: 'R', time: 1700000000000}), 'v2');
+  assert.equal(piDecisionVersionLabel({type: 'pi-approved', schema: 'thermohuddle.config.v2'}), 'v2');
+  assert.equal(piDecisionVersionLabel({type: 'pi-approved', schema: 'thermohuddle.config.v3'}), 'v3');
+  assert.equal(piDecisionVersionLabel({type: 'pi-rejected', schema: 'thermohuddle.config.v3'}), 'v3');
+
+  assert.equal(describePiTap('spatial', {clumped: true, dispersed: false}), 'Clumping: yes · Dispersion: no');
+  assert.equal(describePiTap('spatial', {clumped: null}), 'Clumping: uncertain');
+  assert.equal(describePiTap('spatial', {dispersed: true}), 'Dispersion: yes');
+  assert.equal(describePiTap('distress', {distress: undefined}), 'Distress: uncertain');
+  assert.equal(describePiTap('distress', {distress: null}), 'Distress: uncertain');
+  assert.equal(describePiTap('distress', {distress: true}), 'Distress: yes');
+  assert.equal(describePiTap('distress', {distress: false}), 'Distress: no');
 });

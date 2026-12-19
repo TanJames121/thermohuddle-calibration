@@ -2,14 +2,16 @@ import {createRun,transition,simulate,analyze,latest,reviewed,canAdvance,configu
 import {draw,metric,cutoff} from './plot.js';
 import {effective,pct} from './evidence.js';
 import {showEvidence,clearPreview} from './review.js';
-import {parseBatch,digest,evaluate,validateSettings} from './pi.js';
+import {parseBatch,digest,evaluate,validateSettings,piDecisionVersionLabel,describePiTap} from './pi.js';
 import {renderPiPanel,clearPiPreview,indexBundleFiles,setPiMediaMap} from './pi-review.js';
+import {renderTutorial,clearTutorialMedia} from './tutorial.js';
 
 const $ = id => document.getElementById(id);
 const key = 'thermohuddle-calibration:study:v1';
 const exampleID = 'EXAMPLE-ONLY';
 let practice = transition(createRun(true), {type:'imported', data:simulate()});
 let practicePi = null; // {batch, batchSha, labels:{eyes:{},ears:{}}, settings:{}}
+let guidedPractice = true;
 let studyPiMemory = {}; // cycle -> parsed batch (kept in memory if localStorage omits raw arrays)
 let study, simulated = true, sensor = 'eyes', history = false, chartData, saved;
 
@@ -155,7 +157,7 @@ async function apply(action, original=run()) {
 }
 
 function protocol(r) {
-  $('protocol').innerHTML=simulated ? '<div class="notice"><strong>Simulated &amp; practice workspace</strong>Rehearse with 12 virtual chicks or a local Pi practice bundle (<code>cycles: []</code>). Practice changes stay out of your study and cannot export deployable config v2.</div>' :
+  $('protocol').innerHTML=simulated ? '<div class="notice"><strong>Simulated &amp; practice workspace</strong>Rehearse with 12 virtual chicks or a local Pi practice bundle (<code>cycles: []</code>). Practice changes stay out of your study and cannot export deployable config v3.</div>' :
     `<div class="stages">${[1,2,3,4].map(c=>`<div class="stage ${c===r.cycle?'current':''}" ${c===r.cycle?'aria-current="step"':''}><b>${c}</b><strong>${stages[c]}</strong><small>12 chicks · ${c<r.cycle?'Complete':c===1?'Review':r.frozen?'Frozen':'Locked'}</small></div>`).join('')}</div>`;
 }
 
@@ -170,11 +172,16 @@ function renderHistory(r) {
       return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi bundle loaded</strong><p>${stages[e.cycle]} · SHA ${escape(e.batchSha?.slice(0,12))}… · ${e.visionCount} vision, ${e.audioCount} audio</p></div></article>`;
     }
     if (e.type === 'pi-label') {
-      const detail = e.sensor === 'eyes' ? `Count ${e.manualCount}` : `Distress ${e.distress ? 'yes' : 'no'}`;
-      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi ${name(e.sensor)} · ${escape(e.label)}</strong><p>${stages[e.cycle]} · ${escape(e.key)} · ${escape(e.reviewer)}</p><p>${detail}</p></div></article>`;
+      const detail = e.detail
+        ? e.detail
+        : e.sensor === 'eyes'
+          ? (e.manualCount !== undefined ? `Count ${e.manualCount}` : 'Eyes label updated')
+          : (typeof e.distress === 'boolean' ? `Distress ${e.distress ? 'yes' : 'no'}` : 'Ears label updated');
+      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi ${name(e.sensor)}${e.check ? ` (${escape(e.check)})` : ''} · ${escape(e.label)}</strong><p>${stages[e.cycle]} · ${escape(e.key)} · ${escape(e.reviewer)}</p><p>${escape(detail)}</p></div></article>`;
     }
     if (e.type === 'pi-approved' || e.type === 'pi-rejected') {
-      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi config v2 ${e.type === 'pi-approved' ? 'approved' : 'rejected'}</strong><p>${stages[e.cycle]} · ${escape(e.reviewer)}</p>${e.sha256 ? `<p>SHA-256: <code>${escape(e.sha256)}</code> · Eyes ${cutoff(e.eyes)} · Ears ${e.ears} (${e.vote})</p>` : ''}${e.note ? `<p>${escape(e.note)}</p>` : ''}</div></article>`;
+      const verLabel = piDecisionVersionLabel(e);
+      return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>Pi config ${verLabel} ${e.type === 'pi-approved' ? 'approved' : 'rejected'}</strong><p>${stages[e.cycle]} · ${escape(e.reviewer)}</p>${e.sha256 ? `<p>SHA-256: <code>${escape(e.sha256)}</code> · Eyes ${cutoff(e.eyes)} · Ears ${e.ears} (${e.vote})</p>` : ''}${e.note ? `<p>${escape(e.note)}</p>` : ''}</div></article>`;
     }
     const heading = e.sensor ? `${name(e.sensor)} ${e.type}` : e.type==='advance'? `Entered cycle ${e.cycle+1} · settings frozen` : 'Batch loaded';
     return `<article class="entry"><time>${new Date(e.time).toLocaleString()}</time><div><strong>${heading}</strong><p>${stages[e.cycle]} · ${escape(e.batchId || e.batchSha?.slice(0,12) || '')}${e.reviewer ? ' · '+escape(e.reviewer):''}</p>${e.proposal?`<p>Current ${cutoff(e.active.threshold)}, proposed ${cutoff(e.proposal.threshold)} · ${e.sensor==='eyes'?'MAE':'F1'} ${metric(e.sensor,e.proposal.value)}${e.sensor==='ears'?' · Recall '+metric('ears',e.proposal.recall):''}</p>`:''}${e.results ? `<p>Frozen MAE ${metric('eyes',e.results.eyes.value)} · F1 ${metric('ears',e.results.ears.value)} · Recall ${metric('ears',e.results.ears.recall)}</p>` : ''}${e.note?`<p>${escape(e.note)}</p>`:''}</div></article>`;
@@ -240,9 +247,38 @@ function render() {
   protocol(r);
   $('workspace').hidden=history; $('ledger').hidden=!history;
   if(history || (!batch && !piCur)) { clearPreview(); clearPiPreview(); }
+  if(history || !simulated || piMode || !guidedPractice) { clearTutorialMedia(); }
   if(history) return renderHistory(r);
 
-  $('load').textContent=simulated?'New simulation':'Import legacy JSON';
+  if (simulated && !piMode && guidedPractice) {
+    $('analysis').hidden = true;
+    $('piPanel').hidden = true;
+    $('blank').hidden = true;
+    $('tutorial').hidden = false;
+    $('advance').innerHTML = '';
+    clearPreview();
+    clearPiPreview();
+    $('batch').textContent = 'Guided Practice · 5-check walkthrough';
+    $('description').textContent = 'Synthetic rehearsal · never changes Study records or heater settings';
+    $('load').textContent = 'Legacy 2-score sandbox';
+    $('load').className = '';
+    $('openPi').className = '';
+    $('export').disabled = true;
+    $('export').title = 'Practice mode cannot export deployable settings. Use Study → Cycle 1.';
+    renderTutorial({
+      onSwitchToStudy: () => switchView(false, false),
+      onSwitchToLegacy: () => {
+        guidedPractice = false;
+        tell('Switched to legacy 2-score Practice sandbox.');
+        render();
+      },
+      onOpenPi: () => $('piFolder').click(),
+    });
+    return;
+  }
+
+  $('tutorial').hidden = true;
+  $('load').textContent = simulated ? (piMode ? 'Back to guided practice' : 'Guided 5-check practice') : 'Import legacy JSON';
   $('load').className='';
   $('openPi').className = simulated ? '' : 'primary';
 
@@ -254,9 +290,10 @@ function render() {
       $('blank').hidden = false;
       $('batch').textContent = `Cycle ${r.cycle} · ${stages[r.cycle]} (Pi bundle)`;
       $('description').textContent = `48 chicks across four cohorts of 12 · Cycle ${r.cycle} of 4`;
+      const frozenVer = r.pi?.approved?.config?.schema === 'thermohuddle.config.v2' ? 'config v2' : 'config v3';
       $('blank').innerHTML = piCur?.missingRaw
         ? `<h2>Reattach local Pi bundle folder</h2><p>Saved labels for bundle <code>${escape(piCur.batchSha.slice(0,12))}…</code> are preserved in this browser. Click <strong>Open Pi bundle</strong> and select the same local folder to resume reviewing.</p>`
-        : `<h2>${r.frozen ? 'Calibration frozen (config v2)' : 'Open your Pi bundle folder'}</h2><p>${r.frozen ? `Approved SHA-256 <code>${escape(r.pi?.approved?.sha256?.slice(0,12) || '')}…</code>. Click <strong>Open Pi bundle</strong> to load Cycle ${r.cycle} holdout data for paired evaluation.` : 'Click <strong>Open Pi bundle</strong> to select a local folder from <code>tools/calibration_bundle.py</code>.'}</p>`;
+        : `<h2>${r.frozen ? `Calibration frozen (${frozenVer})` : 'Open your Pi bundle folder'}</h2><p>${r.frozen ? `Approved SHA-256 <code>${escape(r.pi?.approved?.sha256?.slice(0,12) || '')}…</code>. Click <strong>Open Pi bundle</strong> to load Cycle ${r.cycle} holdout data for paired evaluation.` : 'Click <strong>Open Pi bundle</strong> to select a local folder from <code>tools/calibration_bundle.py</code>.'}</p>`;
     } else {
       $('blank').hidden = true;
       $('piPanel').hidden = false;
@@ -272,32 +309,68 @@ function render() {
         approvedRecord: r.pi?.approved ?? null,
         holdoutHistory: r.pi?.holdouts ?? [],
         onSaveLabel: async payload => {
+          const patch = payload.patch || payload;
+          const mergePatch = (bag, key, nextPatch) => {
+            const existing = bag[key] || {};
+            // Do not let an unrelated blind tap retroactively certify a legacyUnblinded record.
+            const base = existing.legacyUnblinded === true ? {} : existing;
+            bag[key] = {...base, ...nextPatch};
+          };
+          const describeTap = () => describePiTap(payload.check, patch);
           if (simulated) {
-            if (payload.sensor === 'eyes') practicePi.labels.eyes[payload.key] = {label: payload.label, manualCount: payload.manualCount, reviewer: payload.reviewer};
-            else practicePi.labels.ears[payload.key] = {label: payload.label, distress: payload.distress, reviewer: payload.reviewer};
+            const bag = payload.sensor === 'eyes' ? practicePi.labels.eyes : practicePi.labels.ears;
+            mergePatch(bag, payload.key, patch);
             render();
             return;
           }
           const next = structuredClone(study);
           next.pi = next.pi || emptyPiState();
           next.pi.labels[piCur.batchSha] = next.pi.labels[piCur.batchSha] || {eyes:{}, ears:{}};
-          if (payload.sensor === 'eyes') {
-            next.pi.labels[piCur.batchSha].eyes[payload.key] = {label: payload.label, manualCount: payload.manualCount, reviewer: payload.reviewer};
-          } else {
-            next.pi.labels[piCur.batchSha].ears[payload.key] = {label: payload.label, distress: payload.distress, reviewer: payload.reviewer};
+          const bag = payload.sensor === 'eyes'
+            ? next.pi.labels[piCur.batchSha].eyes
+            : next.pi.labels[piCur.batchSha].ears;
+          mergePatch(bag, payload.key, patch);
+          if (next.cycle === 1 && next.pi.approved && next.pi.approved.batchSha === piCur.batchSha) {
+            next.pi.approved = null;
           }
           next.events.push({
             type: 'pi-label',
             cycle: next.cycle,
             time: new Date().toISOString(),
             sensor: payload.sensor,
+            check: payload.check || null,
             key: payload.key,
-            label: payload.label,
-            manualCount: payload.manualCount,
-            distress: payload.distress,
-            reviewer: payload.reviewer,
+            label: patch.label ?? payload.check ?? 'updated',
+            detail: describeTap(),
+            manualCount: patch.manualCount,
+            distress: patch.distress,
+            reviewer: patch.reviewer,
             batchSha: piCur.batchSha,
           });
+          next.revision++;
+          await persistStudy(next);
+        },
+        onUndoLabel: async last => {
+          const restore = (bag, key, prev) => {
+            if (prev === null || prev === undefined) delete bag[key];
+            else bag[key] = prev;
+          };
+          if (simulated) {
+            const bag = last.sensor === 'eyes' ? practicePi.labels.eyes : practicePi.labels.ears;
+            restore(bag, last.key, last.prevValue);
+            render();
+            return;
+          }
+          const next = structuredClone(study);
+          next.pi = next.pi || emptyPiState();
+          next.pi.labels[piCur.batchSha] = next.pi.labels[piCur.batchSha] || {eyes:{}, ears:{}};
+          const bag = last.sensor === 'eyes'
+            ? next.pi.labels[piCur.batchSha].eyes
+            : next.pi.labels[piCur.batchSha].ears;
+          restore(bag, last.key, last.prevValue);
+          if (next.cycle === 1 && next.pi.approved && next.pi.approved.batchSha === piCur.batchSha) {
+            next.pi.approved = null;
+          }
           next.revision++;
           await persistStudy(next);
         },
@@ -310,6 +383,9 @@ function render() {
           }
           const next = structuredClone(study);
           next.pi.settings = valid;
+          if (next.cycle === 1 && next.pi.approved && next.pi.approved.batchSha === piCur.batchSha) {
+            next.pi.approved = null;
+          }
           next.revision++;
           persistStudy(next).catch(report);
         },
@@ -327,6 +403,7 @@ function render() {
           };
           next.events.push({
             type: 'pi-approved',
+            schema: approved.config.schema,
             cycle: next.cycle,
             time: approved.config.approved_utc,
             reviewer: approved.config.approved_by,
@@ -339,7 +416,7 @@ function render() {
           });
           next.revision++;
           await persistStudy(next);
-          tell(`Cycle 1 config v2 approved (${approved.sha256.slice(0,12)}…). Export it and freeze before Cycle 2.`);
+          tell(`Cycle 1 config v3 approved (${approved.sha256.slice(0,12)}…). Export or copy it to paste into the ThermoHuddle app.`);
         },
         onReject: async (reviewer, note) => {
           const rName = (reviewer || '').trim();
@@ -347,6 +424,7 @@ function render() {
           const next = structuredClone(study);
           next.events.push({
             type: 'pi-rejected',
+            schema: 'thermohuddle.config.v3',
             cycle: next.cycle,
             time: new Date().toISOString(),
             reviewer: rName,
@@ -363,14 +441,14 @@ function render() {
     }
     const canExportPi = !simulated && Boolean(r.pi?.approved);
     $('export').disabled = !canExportPi;
-    $('export').title = simulated ? 'Practice Pi bundles cannot export deployable config v2.' : canExportPi ? 'Download exact approved thermohuddle.config.v2 JSON.' : 'Approve Cycle 1 Eyes & Ears first.';
+    $('export').title = simulated ? 'Practice Pi bundles cannot export deployable config v3.' : canExportPi ? 'Download exact approved thermohuddle.config.v3 JSON.' : 'Approve Cycle 1 Eyes & Ears first.';
   } else {
     $('piPanel').hidden = true;
     clearPiPreview();
-    $('batch').textContent=batch ? (simulated?'Practice batch':`Batch ${batch.batchId}`) : `Cycle ${r.cycle} · ${stages[r.cycle]}`;
-    $('description').textContent=batch ? `${batch.windows.length} labeled windows · 12 ${simulated?'virtual ':''}chicks`+(simulated?'':` · Cycle ${r.cycle} of 4`) : '48 chicks across four separate cohorts of 12.';
-    $('export').disabled=r.cycle===1 && !canAdvance(r);
-    $('export').title=$('export').disabled?'Approve both sensors on one batch first.':'';
+    $('batch').textContent=batch ? (simulated?'Legacy practice sandbox (2-score)':`Batch ${batch.batchId}`) : `Cycle ${r.cycle} · ${stages[r.cycle]}`;
+    $('description').textContent=batch ? `${batch.windows.length} labeled windows · 12 ${simulated?'virtual ':''}chicks`+(simulated?' · Legacy rehearsal only':` · Cycle ${r.cycle} of 4`) : '48 chicks across four separate cohorts of 12.';
+    $('export').disabled = simulated || (r.cycle===1 && !canAdvance(r));
+    $('export').title = simulated ? 'Practice mode cannot export deployable settings. Use Study → Cycle 1.' : ($('export').disabled?'Approve both sensors on one batch first.':'');
     $('analysis').hidden=!batch; $('blank').hidden=!!batch;
     chartData=null;
     if(batch) analysis(r,batch);
@@ -474,12 +552,18 @@ $('load').onclick=async()=>{
     $('file').click();
     return;
   }
-  practicePi = null;
-  clearPiPreview();
-  try {
-    await apply({type:'imported',data:simulate(117+practice.batches.length)});
-    tell('New simulated practice batch loaded.');
-  } catch(e) { report(e); }
+  if (practicePi) {
+    practicePi = null;
+    clearPiPreview();
+    guidedPractice = true;
+    render();
+    tell('Returned to Guided 5-check Practice.');
+    return;
+  }
+  guidedPractice = !guidedPractice;
+  clearTutorialMedia();
+  render();
+  tell(guidedPractice ? 'Switched to Guided 5-check Practice.' : 'Switched to legacy 2-score Practice sandbox.');
 };
 
 $('file').onchange=async()=>{
@@ -529,6 +613,10 @@ function openAdvance(r) {
             cycle: next.cycle,
             batchSha: cur.batchSha,
             eyes: ev.eyes.paired,
+            boxes: ev.boxes.paired,
+            clumping: ev.clumping.paired,
+            dispersion: ev.dispersion.paired,
+            voice: ev.voice.paired,
             ears: ev.ears.paired,
           });
         }
@@ -562,17 +650,19 @@ $('backup').onclick=()=>{
 };
 $('export').onclick=()=>{
   try {
+    if (simulated) throw new Error('Practice mode cannot export deployable settings. Switch to Study → Cycle 1.');
     if(!simulated && localStorage.getItem(key)!==saved) throw new Error('Reload to export the latest settings.');
     if (isPiActive()) {
-      if (simulated) throw new Error('Practice Pi bundles cannot export deployable config v2.');
+      if (simulated) throw new Error('Practice Pi bundles cannot export deployable config v3.');
       const appRec = study.pi?.approved;
       if (!appRec) throw new Error('Approve Cycle 1 Eyes & Ears first.');
-      downloadText(`thermohuddle-config-v2-${appRec.sha256.slice(0,12)}.json`, appRec.json);
-      tell(`Config v2 download requested (SHA-256 ${appRec.sha256.slice(0,12)}…). Activate on Pi with calibration_config.py.`);
+      const verTag = appRec.config?.schema === 'thermohuddle.config.v3' ? 'v3' : 'v2';
+      downloadText(`thermohuddle-config-${verTag}-${appRec.sha256.slice(0,12)}.json`, appRec.json);
+      tell(`Config ${verTag} download requested (SHA-256 ${appRec.sha256.slice(0,12)}…). Paste into ThermoHuddle app or activate on Pi.`);
       return;
     }
     download(`thermohuddle-${simulated?'SIMULATED':'cycle-'+study.cycle}-config.json`,configuration(run()));
-    tell(simulated?'Simulated legacy v1 configuration only. Do not use for the study.':'Legacy v1 configuration downloaded (not deployable to Pi v2 config loader).');
+    tell(simulated?'Simulated legacy v1 configuration only. Do not use for the study.':'Legacy v1 configuration downloaded (not deployable to Pi v2/v3 config loader).');
   } catch(e){report(e);}
 };
 window.addEventListener('storage',event=>{

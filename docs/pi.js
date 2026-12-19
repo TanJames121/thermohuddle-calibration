@@ -1,4 +1,4 @@
-// Pure Pi batch.v1 import, k-of-n voting, Cycle-1 search, paired C2-C4 holdout, and config.v2 approval.
+// Pure Pi batch.v1 import, k-of-n voting, 5-check Cycle-1 calibration, paired C2-C4 holdout, and config.v3 approval.
 export const pinned = Object.freeze({
   eyes: '009da90b9b796c2e284ecf90510c5e63c5e3fd8c438d0e7e6fa4b2d501d5f363',
   ears: '1182e2d693a20ae322bb5f3f937ac4dbc921b650fd71f66f4604fa85a60b7e55',
@@ -6,6 +6,9 @@ export const pinned = Object.freeze({
 
 export const COARSE_GRID = Object.freeze([0.30, 0.35, 0.40, 0.45, 0.50]);
 export const SWEEP_GRID = Object.freeze(Array.from({length: 21}, (_, i) => Number((0.30 + i * 0.01).toFixed(2))));
+export const CLUMPING_GRID = Object.freeze([0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90]);
+export const DISPERSION_GRID = Object.freeze([1.05, 1.10, 1.15, 1.20, 1.25, 1.30, 1.35]);
+export const VOICE_RATIO_GRID = Object.freeze([0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50]);
 export const EARS_RECALL_FLOOR = 0.85;
 
 export const DEFAULT_LIGHTING = Object.freeze({
@@ -28,6 +31,12 @@ export const DEFAULT_EARS = Object.freeze({
   vote_n: 5,
   fan_blank_s: 600,
   quiet_floor_db: -55.0,
+});
+
+export const DEFAULT_BEHAVIOR = Object.freeze({
+  clumping_r_max: 0.75,
+  dispersion_r_min: 1.15,
+  voice_ratio_min: 0.20,
 });
 
 const SHA_RE = /^[0-9a-f]{64}$/;
@@ -245,6 +254,18 @@ export function parseBatch(raw, cycle, expectedFrozenSha = null) {
       check(Array.isArray(pred.scored_boxes), `${tag}: scored_boxes must be an array or null.`);
       scoredBoxes = pred.scored_boxes.map((row, bi) => validateBoxRow(row, `${tag}.scored_boxes[${bi}]`));
     }
+    let scoredPointsCm = null;
+    if (pred.scored_points_cm !== null && pred.scored_points_cm !== undefined) {
+      check(Array.isArray(pred.scored_points_cm), `${tag}: scored_points_cm must be an array or null.`);
+      if (scoredBoxes !== null) {
+        check(pred.scored_points_cm.length === scoredBoxes.length, `${tag}: scored_points_cm length must match scored_boxes.`);
+      }
+      scoredPointsCm = pred.scored_points_cm.map((pt, pi) => {
+        check(Array.isArray(pt) && pt.length === 2 && isFiniteNum(pt[0]) && isFiniteNum(pt[1]),
+          `${tag}.scored_points_cm[${pi}]: expected finite [x_cm, z_cm].`);
+        return [pt[0], pt[1]];
+      });
+    }
     const scoreFloor = pred.score_floor ?? null;
     if (scoreFloor !== null) check(isProb(scoreFloor), `${tag}: invalid score_floor.`);
 
@@ -262,6 +283,7 @@ export function parseBatch(raw, cycle, expectedFrozenSha = null) {
       media,
       mediaSha: media ? files[media] : null,
       scoredBoxes,
+      scoredPointsCm: mapped ? scoredPointsCm : null,
       scoreFloor,
       lightingOk,
       lightingReason: pred.lighting_reason || (lightingOk ? 'ok' : 'unknown'),
@@ -372,6 +394,7 @@ export function parseBatch(raw, cycle, expectedFrozenSha = null) {
       quiet_floor_db: measuredQuietFloor,
       fan_blank_s: measuredFanBlank,
       lighting: {...DEFAULT_LIGHTING},
+      behavior: {...DEFAULT_BEHAVIOR},
     },
     vision,
     audio,
@@ -425,6 +448,104 @@ export function voteScores(records, k = 3, n = 5) {
     out.push(clipScore);
   }
   return out;
+}
+
+export function clarkEvansR(pointsCm, widthCm = 100.0, depthCm = 80.0) {
+  const n = Array.isArray(pointsCm) ? pointsCm.length : 0;
+  if (n < 2) return 1.0;
+  let sumMin = 0;
+  for (let i = 0; i < n; i++) {
+    let minD2 = Infinity;
+    const [xi, zi] = pointsCm[i];
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const dx = xi - pointsCm[j][0];
+      const dz = zi - pointsCm[j][1];
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD2) minD2 = d2;
+    }
+    sumMin += Math.sqrt(minD2);
+  }
+  const meanNnd = sumMin / n;
+  const expectedNnd = 0.5 * Math.sqrt((widthCm * depthCm) / n);
+  return expectedNnd > 0 ? meanNnd / expectedNnd : 1.0;
+}
+
+export function classifySpatialState(pointsCm, clumpingRMax = DEFAULT_BEHAVIOR.clumping_r_max, dispersionRMin = DEFAULT_BEHAVIOR.dispersion_r_min) {
+  const n = Array.isArray(pointsCm) ? pointsCm.length : 0;
+  if (n < 3 || n > 12) {
+    return {available: false, n, clarkEvansR: null, clumped: null, dispersed: null, state: null};
+  }
+  const r = Number(clarkEvansR(pointsCm, 100.0, 80.0).toFixed(4));
+  const clumped = r < clumpingRMax;
+  const dispersed = r > dispersionRMin;
+  return {
+    available: true,
+    n,
+    clarkEvansR: r,
+    clumped,
+    dispersed,
+    state: clumped ? 'clumped' : dispersed ? 'dispersed' : 'normal',
+  };
+}
+
+export function classifyChickVoice({levelDb, peakHz, distressRatio, quietFloorDb = DEFAULT_EARS.quiet_floor_db, voiceRatioMin = DEFAULT_BEHAVIOR.voice_ratio_min}) {
+  if (!isFiniteNum(levelDb) || !isFiniteNum(peakHz) || !isFiniteNum(distressRatio)) return false;
+  return levelDb > quietFloorDb && peakHz >= 1200.0 && peakHz <= 5500.0 && distressRatio >= voiceRatioMin;
+}
+
+function measureBinaryF1(rows, predicate, threshold) {
+  let tp = 0, fp = 0, fn = 0, tn = 0;
+  for (const r of rows) {
+    const pred = predicate(r, threshold);
+    if (pred) r.positive ? tp++ : fp++;
+    else r.positive ? fn++ : tn++;
+  }
+  const n = tp + fp + fn + tn;
+  return {
+    threshold,
+    n,
+    tp,
+    fp,
+    fn,
+    tn,
+    precision: tp + fp ? tp / (tp + fp) : null,
+    recall: tp + fn ? tp / (tp + fn) : null,
+    value: tp + fn ? (2 * tp) / (2 * tp + fp + fn) : null,
+  };
+}
+
+function tuneBinaryGrid(rows, grid, baseThreshold, predicate) {
+  const active = measureBinaryF1(rows, predicate, baseThreshold);
+  const pos = rows.filter(r => r.positive).length;
+  const neg = rows.length - pos;
+  const curve = grid.map(t => measureBinaryF1(rows, predicate, t));
+  if (pos === 0 || neg === 0) {
+    return {
+      active,
+      proposal: {...active, threshold: baseThreshold},
+      curve,
+      n: rows.length,
+      pos,
+      neg,
+      insufficientEvidence: true,
+    };
+  }
+  const best = [...curve].sort((a, b) =>
+    ((b.value ?? -1) - (a.value ?? -1)) ||
+    ((b.recall ?? -1) - (a.recall ?? -1)) ||
+    (Math.abs(a.threshold - baseThreshold) - Math.abs(b.threshold - baseThreshold)) ||
+    (a.threshold - b.threshold)
+  )[0];
+  return {
+    active,
+    proposal: best,
+    curve,
+    n: rows.length,
+    pos,
+    neg,
+    insufficientEvidence: false,
+  };
 }
 
 function measureEyesRows(rows, threshold) {
@@ -508,21 +629,87 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
   const eyeLabels = labels?.eyes ?? {};
   const earLabels = labels?.ears ?? {};
 
-  // Eyes: eligible frames with verified integer manualCount (0..12), ignoring Unsure / unlabeled.
+  // Eyes Check 1 (Count): eligible frames with verified blind integer manualCount (0..12).
+  // Excludes legacyUnblinded, Unsure, Uncountable, or unlabeled.
   const eyeRows = [];
+  const boxRows = [];
   let eyeExcluded = 0;
   let eyeUnlabeled = 0;
   for (const v of batch.vision) {
     if (!v.eligible) { eyeExcluded++; continue; }
     const lbl = eyeLabels[v.key];
-    if (!lbl || lbl.label === 'Unsure' || !Number.isInteger(lbl.manualCount) || lbl.manualCount < 0 || lbl.manualCount > 12) {
+    if (lbl && lbl.legacyUnblinded === true) {
       eyeUnlabeled++;
       continue;
     }
-    eyeRows.push({key: v.key, scoredBoxes: v.scoredBoxes, manualCount: lbl.manualCount});
+    if (!lbl || lbl.label === 'Unsure' || lbl.uncountable === true || !Number.isInteger(lbl.manualCount) || lbl.manualCount < 0 || lbl.manualCount > 12) {
+      eyeUnlabeled++;
+    } else {
+      eyeRows.push({key: v.key, scoredBoxes: v.scoredBoxes, scoredPointsCm: v.scoredPointsCm, mapped: v.mapped, manualCount: lbl.manualCount});
+    }
+    // Check 3 (Per-box chick vs not-chick)
+    if (lbl && isPlainObject(lbl.boxes) && Array.isArray(v.scoredBoxes)) {
+      for (const [biStr, ans] of Object.entries(lbl.boxes)) {
+        const bi = Number(biStr);
+        if (!Number.isInteger(bi) || bi < 0 || bi >= v.scoredBoxes.length) continue;
+        if (ans === true || ans === 'yes') {
+          boxRows.push({key: v.key, boxIndex: bi, score: v.scoredBoxes[bi][4], positive: true});
+        } else if (ans === false || ans === 'no') {
+          boxRows.push({key: v.key, boxIndex: bi, score: v.scoredBoxes[bi][4], positive: false});
+        }
+      }
+    }
   }
 
-  // Ears: replay k-of-n voting on full chronological audio sequence.
+  // Helper: build spatial rows (Check 2a Clumping, Check 2b Dispersion) under a given detector threshold
+  const buildSpatialRows = (detThreshold) => {
+    const clumpRows = [];
+    const dispRows = [];
+    let spatialUnavailable = 0;
+    for (const v of batch.vision) {
+      if (!v.eligible || !v.mapped || !Array.isArray(v.scoredPointsCm) || !Array.isArray(v.scoredBoxes) || v.scoredPointsCm.length !== v.scoredBoxes.length) {
+        continue;
+      }
+      const lbl = eyeLabels[v.key];
+      if (!lbl || lbl.legacyUnblinded === true) continue;
+      const hasClump = typeof lbl.clumped === 'boolean';
+      const hasDisp = typeof lbl.dispersed === 'boolean';
+      if (!hasClump && !hasDisp) continue;
+      const keptPts = [];
+      for (let i = 0; i < v.scoredBoxes.length; i++) {
+        if (v.scoredBoxes[i][4] >= detThreshold) keptPts.push(v.scoredPointsCm[i]);
+      }
+      const sp = classifySpatialState(keptPts);
+      if (!sp.available) {
+        spatialUnavailable++;
+        continue;
+      }
+      if (hasClump) clumpRows.push({key: v.key, r: sp.clarkEvansR, positive: lbl.clumped});
+      if (hasDisp) dispRows.push({key: v.key, r: sp.clarkEvansR, positive: lbl.dispersed});
+    }
+    return {clumpRows, dispRows, spatialUnavailable};
+  };
+
+  // Check 4 (Chick voice vs ambient noise): unmasked valid clips with acoustic features
+  const voiceRows = [];
+  let voiceExcluded = 0;
+  for (const a of batch.audio) {
+    if (a.fanBlanked || !a.audioValid || a.levelDb === null || a.peakHz === null || a.distressRatio === null) {
+      voiceExcluded++;
+      continue;
+    }
+    const lbl = earLabels[a.key];
+    if (!lbl || lbl.legacyUnblinded === true || typeof lbl.chickVoice !== 'boolean') continue;
+    voiceRows.push({
+      key: a.key,
+      levelDb: a.levelDb,
+      peakHz: a.peakHz,
+      distressRatio: a.distressRatio,
+      positive: lbl.chickVoice,
+    });
+  }
+
+  // Ears Check 5 (Distress): replay k-of-n voting on full chronological audio sequence.
   const activeK = locked && frozenConfig ? frozenConfig.ears.vote_k : s.voteK;
   const activeN = locked && frozenConfig ? frozenConfig.ears.vote_n : s.voteN;
   const calVoteScores = voteScores(batch.audio, activeK, activeN);
@@ -537,16 +724,63 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
     const sc = calVoteScores[i];
     if (sc === null) { earInsufficient++; continue; }
     const lbl = earLabels[a.key];
-    if (!lbl || lbl.label === 'Unsure' || typeof lbl.distress !== 'boolean') {
+    if (!lbl || lbl.legacyUnblinded === true || lbl.label === 'Unsure' || typeof lbl.distress !== 'boolean') {
       earUnlabeled++;
       continue;
     }
-    earRows.push({key: a.key, index: i, score: sc, distress: lbl.distress});
+    earRows.push({
+      key: a.key,
+      index: i,
+      score: sc,
+      distress: lbl.distress,
+      levelDb: a.levelDb,
+      peakHz: a.peakHz,
+      distressRatio: a.distressRatio,
+    });
   }
 
   const audioContiguityWarning = batch.audio.length > 0 && earMasked < batch.audio.length && earInsufficient > 0 && earRows.length === 0
     ? 'Not enough contiguous audio for the chosen n-second vote window; use --window-s 5 or capture consecutive clips.'
     : null;
+
+  const boxPredicate = (r, t) => r.score >= t;
+  const clumpPredicate = (r, t) => r.r < t;
+  const dispPredicate = (r, t) => r.r > t;
+  const voicePredicateFor = (quietDb) => (r, t) => classifyChickVoice({
+    levelDb: r.levelDb,
+    peakHz: r.peakHz,
+    distressRatio: r.distressRatio,
+    quietFloorDb: quietDb,
+    voiceRatioMin: t,
+  });
+  const voicePredicate = voicePredicateFor(s.quietFloorDb);
+  const measureEarsWithVoice = (rows, threshold, voiceRatioMin, quietFloorDb) => {
+    let tp = 0, fp = 0, fn = 0, tn = 0;
+    for (const r of rows) {
+      const voiceOk = classifyChickVoice({
+        levelDb: r.levelDb,
+        peakHz: r.peakHz,
+        distressRatio: r.distressRatio,
+        quietFloorDb,
+        voiceRatioMin,
+      });
+      const pred = voiceOk && r.score >= threshold;
+      if (pred) r.distress ? tp++ : fp++;
+      else r.distress ? fn++ : tn++;
+    }
+    const n = tp + fp + fn + tn;
+    return {
+      threshold,
+      n,
+      tp,
+      fp,
+      fn,
+      tn,
+      precision: tp + fp ? tp / (tp + fp) : null,
+      recall: tp + fn ? tp / (tp + fn) : null,
+      value: tp + fn ? (2 * tp) / (2 * tp + fp + fn) : null,
+    };
+  };
 
   if (locked) {
     const calEyesT = frozenConfig ? frozenConfig.eyes.counting_threshold : batch.baseline.eyes;
@@ -554,24 +788,58 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
     const calEarsT = frozenConfig ? frozenConfig.ears.threshold : batch.baseline.ears;
     const baseEarsT = frozenConfig ? frozenConfig.baseline.ears_threshold : batch.baseline.ears;
     const baseVote = frozenConfig ? frozenConfig.baseline.vote : batch.baseline.vote;
+    const calBeh = frozenConfig?.behavior ?? DEFAULT_BEHAVIOR;
+    const calQuiet = frozenConfig?.ears?.quiet_floor_db ?? s.quietFloorDb;
+    const baseQuiet = batch.baseline.quiet_floor_db;
 
     const baseVoteScores = voteScores(batch.audio, baseVote[0], baseVote[1]);
-    // Paired intersection: only clips valid under BOTH calibrated k/n and baseline k/n
     const pairedCalRows = [];
     const pairedBaseRows = [];
     for (const r of earRows) {
       const bScore = baseVoteScores[r.index];
       if (bScore !== null) {
         pairedCalRows.push(r);
-        pairedBaseRows.push({key: r.key, index: r.index, score: bScore, distress: r.distress});
+        pairedBaseRows.push({...r, score: bScore});
       }
     }
 
     const calEyes = measureEyesRows(eyeRows, calEyesT);
     const baseEyes = measureEyesRows(eyeRows, baseEyesT);
-    const calEars = measureEarsRows(earRows, calEarsT);
-    const pairedCalEars = measureEarsRows(pairedCalRows, calEarsT);
-    const pairedBaseEars = measureEarsRows(pairedBaseRows, baseEarsT);
+    const calBoxes = measureBinaryF1(boxRows, boxPredicate, calEyesT);
+    const baseBoxes = measureBinaryF1(boxRows, boxPredicate, baseEyesT);
+    const spCal = buildSpatialRows(calEyesT);
+    const spBase = buildSpatialRows(baseEyesT);
+    const baseClumpMap = new Map(spBase.clumpRows.map(r => [r.key, r]));
+    const pairedCalClumpRows = [];
+    const pairedBaseClumpRows = [];
+    for (const r of spCal.clumpRows) {
+      const b = baseClumpMap.get(r.key);
+      if (b) {
+        pairedCalClumpRows.push(r);
+        pairedBaseClumpRows.push(b);
+      }
+    }
+    const baseDispMap = new Map(spBase.dispRows.map(r => [r.key, r]));
+    const pairedCalDispRows = [];
+    const pairedBaseDispRows = [];
+    for (const r of spCal.dispRows) {
+      const b = baseDispMap.get(r.key);
+      if (b) {
+        pairedCalDispRows.push(r);
+        pairedBaseDispRows.push(b);
+      }
+    }
+    const calClump = measureBinaryF1(spCal.clumpRows, clumpPredicate, calBeh.clumping_r_max);
+    const pairedCalClump = measureBinaryF1(pairedCalClumpRows, clumpPredicate, calBeh.clumping_r_max);
+    const pairedBaseClump = measureBinaryF1(pairedBaseClumpRows, clumpPredicate, DEFAULT_BEHAVIOR.clumping_r_max);
+    const calDisp = measureBinaryF1(spCal.dispRows, dispPredicate, calBeh.dispersion_r_min);
+    const pairedCalDisp = measureBinaryF1(pairedCalDispRows, dispPredicate, calBeh.dispersion_r_min);
+    const pairedBaseDisp = measureBinaryF1(pairedBaseDispRows, dispPredicate, DEFAULT_BEHAVIOR.dispersion_r_min);
+    const calVoice = measureBinaryF1(voiceRows, voicePredicateFor(calQuiet), calBeh.voice_ratio_min);
+    const baseVoice = measureBinaryF1(voiceRows, voicePredicateFor(baseQuiet), DEFAULT_BEHAVIOR.voice_ratio_min);
+    const calEars = measureEarsWithVoice(earRows, calEarsT, calBeh.voice_ratio_min, calQuiet);
+    const pairedCalEars = measureEarsWithVoice(pairedCalRows, calEarsT, calBeh.voice_ratio_min, calQuiet);
+    const pairedBaseEars = measureEarsWithVoice(pairedBaseRows, baseEarsT, DEFAULT_BEHAVIOR.voice_ratio_min, baseQuiet);
 
     return {
       inSample: false,
@@ -589,6 +857,33 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
         unlabeled: eyeUnlabeled,
         paired: {n: eyeRows.length, baseline: baseEyes, calibrated: calEyes},
       },
+      boxes: {
+        active: calBoxes,
+        proposal: null,
+        n: boxRows.length,
+        paired: {n: boxRows.length, baseline: baseBoxes, calibrated: calBoxes},
+      },
+      clumping: {
+        active: calClump,
+        proposal: null,
+        n: spCal.clumpRows.length,
+        unavailable: spCal.spatialUnavailable,
+        paired: {n: pairedCalClumpRows.length, baseline: pairedBaseClump, calibrated: pairedCalClump},
+      },
+      dispersion: {
+        active: calDisp,
+        proposal: null,
+        n: spCal.dispRows.length,
+        unavailable: spCal.spatialUnavailable,
+        paired: {n: pairedCalDispRows.length, baseline: pairedBaseDisp, calibrated: pairedCalDisp},
+      },
+      voice: {
+        active: calVoice,
+        proposal: null,
+        n: voiceRows.length,
+        excluded: voiceExcluded,
+        paired: {n: voiceRows.length, baseline: baseVoice, calibrated: calVoice},
+      },
       ears: {
         active: calEars,
         proposal: null,
@@ -605,11 +900,16 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
   // Calibration / Practice (in-sample search)
   const eyesBase = s.eyesBaseline;
   const activeEyes = measureEyesRows(eyeRows, eyesBase);
-  const coarse = COARSE_GRID.map(t => measureEyesRows(eyeRows, t));
+  const coarse = COARSE_GRID.map(t => {
+    const m = measureEyesRows(eyeRows, t);
+    const bx = measureBinaryF1(boxRows, boxPredicate, t);
+    return {...m, boxF1: bx.value};
+  });
   const sweep = SWEEP_GRID.map(t => measureEyesRows(eyeRows, t));
   const eyesProposal = eyeRows.length
     ? [...coarse].sort((a, b) =>
         (a.value - b.value) ||
+        ((b.boxF1 ?? -1) - (a.boxF1 ?? -1)) ||
         (Math.abs(a.threshold - eyesBase) - Math.abs(b.threshold - eyesBase)) ||
         (a.threshold - b.threshold)
       )[0]
@@ -622,10 +922,30 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
       )[0]
     : null;
 
+  const chosenEyesT = eyesProposal ? eyesProposal.threshold : eyesBase;
+  const boxesActive = measureBinaryF1(boxRows, boxPredicate, eyesBase);
+  const boxesProposal = measureBinaryF1(boxRows, boxPredicate, chosenEyesT);
+
+  const {clumpRows, dispRows, spatialUnavailable} = buildSpatialRows(chosenEyesT);
+  const clumping = {
+    ...tuneBinaryGrid(clumpRows, CLUMPING_GRID, DEFAULT_BEHAVIOR.clumping_r_max, clumpPredicate),
+    unavailable: spatialUnavailable,
+  };
+  const dispersion = {
+    ...tuneBinaryGrid(dispRows, DISPERSION_GRID, DEFAULT_BEHAVIOR.dispersion_r_min, dispPredicate),
+    unavailable: spatialUnavailable,
+  };
+
+  const voice = {
+    ...tuneBinaryGrid(voiceRows, VOICE_RATIO_GRID, DEFAULT_BEHAVIOR.voice_ratio_min, voicePredicate),
+    excluded: voiceExcluded,
+  };
+  const chosenVoiceRatio = voice.proposal.threshold;
+
   const earsBase = batch.baseline.ears;
-  const activeEars = measureEarsRows(earRows, earsBase);
+  const activeEars = measureEarsWithVoice(earRows, earsBase, DEFAULT_BEHAVIOR.voice_ratio_min, s.quietFloorDb);
   const earGrid = earsThresholdGrid(earsBase);
-  const earCurve = earGrid.map(t => measureEarsRows(earRows, t));
+  const earCurve = earGrid.map(t => measureEarsWithVoice(earRows, t, chosenVoiceRatio, s.quietFloorDb));
   const eligibleEars = earCurve.filter(x => x.recall !== null && x.recall >= EARS_RECALL_FLOOR && (x.fp + x.tn) > 0);
   const earsProposal = eligibleEars.length
     ? [...eligibleEars].sort((a, b) =>
@@ -653,6 +973,16 @@ export function evaluate(batch, labels = {}, settings = {}, frozenConfig = null)
       unlabeled: eyeUnlabeled,
       paired: null,
     },
+    boxes: {
+      active: boxesActive,
+      proposal: boxesProposal,
+      n: boxRows.length,
+      pos: boxRows.filter(r => r.positive).length,
+      neg: boxRows.filter(r => !r.positive).length,
+    },
+    clumping,
+    dispersion,
+    voice,
     ears: {
       active: activeEars,
       proposal: earsProposal,
@@ -680,9 +1010,13 @@ export async function approve(batch, labels, settings, reviewer, batchSha) {
 
   const now = new Date().toISOString().replace('Z', '+00:00');
   const s = ev.settings;
+  const clumpingRMax = ev.clumping.proposal.threshold;
+  const dispersionRMin = ev.dispersion.proposal.threshold;
+  check(clumpingRMax < dispersionRMin, 'Clumping threshold must be strictly below dispersion threshold.');
+
   const config = {
-    schema: 'thermohuddle.config.v2',
-    version: 2,
+    schema: 'thermohuddle.config.v3',
+    version: 3,
     parent_sha256: batch.parentSha,
     created_utc: now,
     approved_by: approver,
@@ -715,9 +1049,33 @@ export async function approve(batch, labels, settings, reviewer, batchSha) {
       ears_threshold: batch.baseline.ears,
       vote: [...batch.baseline.vote],
     },
+    behavior: {
+      clumping_r_max: clumpingRMax,
+      dispersion_r_min: dispersionRMin,
+      voice_ratio_min: ev.voice.proposal.threshold,
+    },
   };
 
   const json = JSON.stringify(config, null, 2) + '\n';
   const sha256 = await digest(json);
   return {config, json, sha256, evaluation: ev};
+}
+
+export function piDecisionVersionLabel(event) {
+  return event?.schema === 'thermohuddle.config.v3' ? 'v3' : 'v2';
+}
+
+export function describePiTap(check, patch = {}) {
+  const fmtTri = val => (val === true ? 'yes' : val === false ? 'no' : 'uncertain');
+  if (check === 'count') return patch.uncountable ? 'Uncountable' : `Count ${patch.manualCount}`;
+  if (check === 'spatial') {
+    const parts = [];
+    if (patch.clumped !== undefined) parts.push(`Clumping: ${fmtTri(patch.clumped)}`);
+    if (patch.dispersed !== undefined) parts.push(`Dispersion: ${fmtTri(patch.dispersed)}`);
+    if (parts.length) return parts.join(' · ');
+  }
+  if (check === 'boxes') return `Box labels (${Object.keys(patch.boxes || {}).length})`;
+  if (check === 'voice') return `Chick sound: ${fmtTri(patch.chickVoice)}`;
+  if (check === 'distress') return `Distress: ${fmtTri(patch.distress)}`;
+  return 'Updated';
 }

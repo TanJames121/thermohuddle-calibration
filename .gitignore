@@ -1,0 +1,6 @@
+.venv-eyes/
+__pycache__/
+*.onnx
+*.pt
+docs/02-Roblox-Architecture/
+docs/03-Memory-Checkpoints/
