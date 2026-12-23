@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Team Review · ThermoHuddle</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./review.css">
+<script type="module" src="./review.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+<div class="brand">ThermoHuddle</div><strong>Team Review</strong>
+<button id="guideButton" aria-label="Open guide" aria-haspopup="dialog" aria-controls="guide">?</button>
+</div></header>
+<dialog id="guide" aria-labelledby="guideTitle">
+<h2 id="guideTitle">Reviewing chick calls</h2>
+<p>Listen independently. Use your team’s definitions of normal and distress. Loudness alone can be misleading.</p>
+<p><b>Normal</b> or <b>Distress</b> applies to the whole clip. Use <b>Background</b> for silence or other sounds without a chick call.</p>
+<p><b>Mixed</b> lets you mark a brief call or a change. Drag over the sound, play the range and label it. Leave gaps where needed. Choose <b>Save &amp; next</b> to confirm.</p>
+<p>Choose <b>Uncertain</b> if you can’t tell. Those marks are excluded from training. <b>Skip</b> leaves a clip for later.</p>
+<p>Space plays or pauses. Keys 1–5 choose labels. Pause review to revisit a clip or save a backup. Use the same browser to resume.</p>
+<p>When all 100 clips are labeled, download the session JSON and send it privately to your trainer.</p>
+<button id="guideClose" autofocus>Close guide</button></dialog>
+<main>
+<div id="top"><span>Audio · Second review</span><span id="saved" role="status"></span></div>
+<div id="warning" class="notice" role="alert" hidden></div>
+<div id="messageBox" role="alert" hidden></div>
+<section id="working"><h1 id="loading" role="status">Loading 100 clips…</h1>
+<p>About 21 MB</p><noscript>Enable JavaScript to review these clips.</noscript><button hidden id="retry">Try again</button></section>
+<section id="listen" hidden>
+<div class="row"><b id="position" aria-live="polite"></b><button class="link" id="pause">Pause review</button></div>
+<progress id="bar" aria-label="Reviewed clips"></progress>
+<div id="single">
+<h1>What do you hear?</h1>
+<div class="plot"><canvas id="wave" width="1100" height="148" aria-label="Audio waveform"></canvas><i id="cursor"></i></div>
+<div class="row"><button id="play"><span id="playLabel">Replay</span><kbd>Space</kbd></button><span id="time"></span><label class="toggle"><input id="auto" type="checkbox" checked>Autoplay</label></div>
+<p id="playerNote" class="small" role="status"></p>
+<div id="labels">
+<button data-kind="normal"><kbd>1</kbd>Normal</button><button data-kind="distress"><kbd>2</kbd>Distress</button>
+<button data-kind="noise"><kbd>3</kbd>Background</button><button data-kind="mixed"><kbd>4</kbd>Mixed</button>
+<button data-kind="uncertain"><kbd>5</kbd>Uncertain</button>
+</div>
+<p class="small">Choose Mixed for brief calls or changes within a clip.</p>
+<div class="row"><button id="previous" class="link">Previous</button><button id="skip" class="link">Skip</button></div>
+</div>
+<audio id="audio" preload="auto"></audio>
+<div id="mixed" hidden>
+<h1>Mark the calls</h1><p>Drag across a sound, then choose its label.</p>
+<div id="editor"></div>
+<div class="row"><button class="link" id="back">Cancel</button><button class="primary" id="done">Save &amp; next</button></div>
+</div>
+</section>
+
+<section id="summary" hidden>
+<h1 id="totals"></h1>
+<progress id="progress" max="100" value="0" aria-label="Labeled clips"></progress>
+<p id="hint"></p>
+<div class="choices"><button id="continue" class="primary">Start review</button><button id="save">Save backup</button></div>
+<details id="manage"><summary>Review answers</summary>
+<div id="counts"></div><select id="list" aria-label="Choose clip"></select>
+<button id="edit">Review clip</button></details>
+<button class="link" id="resumeFile">Open a backup</button>
+<input type="file" hidden id="import" accept=".json">
+</section>
+<p id="privacy" class="small" hidden>Answers stay in this browser until you share the file. Use a separate browser profile on shared devices.</p>
+<footer><details><summary>Audio credits</summary>
+<p>Changhong Wang, Emmanouil Benetos, Shuge Wang and Elisabetta Versace (2022). <a href="https://doi.org/10.5281/zenodo.6655837">Chick Call Dataset v1.0</a>, Zenodo · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Five-second excerpts, renamed, mixed to mono and resampled to 16 kHz. Keep this credit with copies.</p>
+</details></footer>
+</main></body></html>
