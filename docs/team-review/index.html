@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>Team Review · ThermoHuddle</title>
+<title>Audio Review · ThermoHuddle</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./review.css">
-<script type="module" src="./review.js"></script>
+<script type="module" src="./review.js?v=audio1"></script>
 </head>
 <body>
 <header><div class="wrap bar">
-<div class="brand">ThermoHuddle</div><strong>Team Review</strong>
+<div class="brand">ThermoHuddle</div><strong>Audio Review</strong>
 <button id="guideButton" aria-label="Open guide" aria-haspopup="dialog" aria-controls="guide">?</button>
 </div></header>
 <dialog id="guide" aria-labelledby="guideTitle">
@@ -22,10 +22,10 @@
 <p><b>Mixed</b> lets you mark a brief call or a change. Drag over the sound, play the range and label it. Leave gaps where needed. Choose <b>Save &amp; next</b> to confirm.</p>
 <p>Choose <b>Uncertain</b> if you can’t tell. Those marks are excluded from training. <b>Skip</b> leaves a clip for later.</p>
 <p>Space plays or pauses. Keys 1–5 choose labels. Pause review to revisit a clip or save a backup. Use the same browser to resume.</p>
-<p>When all 100 clips are labeled, download the session JSON and send it privately to your trainer.</p>
+<p>Download <b>audio-model4-labels.json</b> after all 100 clips are labeled. Send it privately to your trainer. Eyes photos and labels are handled separately.</p>
 <button id="guideClose" autofocus>Close guide</button></dialog>
 <main>
-<div id="top"><span>Audio · Second review</span><span id="saved" role="status"></span></div>
+<div id="top"><span>Audio only · Model 4</span><span id="saved" role="status"></span></div>
 <div id="warning" class="notice" role="alert" hidden></div>
 <div id="messageBox" role="alert" hidden></div>
 <section id="working"><h1 id="loading" role="status">Loading 100 clips…</h1>
@@ -58,11 +58,11 @@
 <h1 id="totals"></h1>
 <progress id="progress" max="100" value="0" aria-label="Labeled clips"></progress>
 <p id="hint"></p>
-<div class="choices"><button id="continue" class="primary">Start review</button><button id="save">Save backup</button></div>
+<div class="choices"><button id="continue" class="primary">Start review</button><button id="save">Save audio draft</button></div>
 <details id="manage"><summary>Review answers</summary>
 <div id="counts"></div><select id="list" aria-label="Choose clip"></select>
 <button id="edit">Review clip</button></details>
-<button class="link" id="resumeFile">Open a backup</button>
+<button class="link" id="resumeFile">Open audio backup</button>
 <input type="file" hidden id="import" accept=".json">
 </section>
 <p id="privacy" class="small" hidden>Answers stay in this browser until you share the file. Use a separate browser profile on shared devices.</p>

@@ -242,13 +242,13 @@ function home(){
   $('totals').textContent=count?count+' of '+clips.length+' labeled':'Review 100 chick clips';
   $('progress').hidden=!count;
   $('progress').value=count;
-  $('hint').textContent=complete?'Send this one file privately to your trainer. It includes the audio and your answers.':
-    count?'Continue with the remaining clips, including any you skipped.':'Listen to each five-second clip. Choose Uncertain whenever you’re unsure.';
+  $('hint').textContent=complete?'Send audio-model4-labels.json privately to your trainer. It contains only the recordings, audio labels and source details.':
+    count?'Continue with the remaining clips, including any you skipped.':'Label five-second recordings only. Eyes photos are reviewed separately. Choose Uncertain if unsure.';
   $('continue').hidden=complete;
   $('continue').textContent=count?'Continue review':'Start review';
   $('save').hidden=!count;
   $('save').classList.toggle('primary',complete);
-  $('save').textContent=complete?'Download session JSON':'Save backup';
+  $('save').textContent=complete?'Download audio labels (JSON)':'Save audio draft';
   $('manage').hidden=!count;
   $('manage').open=false;
   $('counts').replaceChildren();
@@ -266,7 +266,7 @@ function home(){
 $('continue').onclick=()=>listen(!clips[at].marks.length?at:clips.findIndex(c=>!c.marks.length));
 $('edit').onclick=()=>listen(Number($('list').value),true);
 $('auto').onchange=()=>persist();
-$('save').onclick=()=>json(payload(),clips.every(c=>c.marks.length)?'model4-session':'model4-draft');
+$('save').onclick=()=>json(payload(),clips.every(c=>c.marks.length)?'audio-model4-labels':'audio-model4-draft');
 $('resumeFile').onclick=()=>$('import').click();
 $('import').onchange=async()=>{
   const file=$('import').files[0];
@@ -291,7 +291,7 @@ $('import').onchange=async()=>{
     home();
   }catch{
     home();
-    message('Choose a Team Review JSON with the same 100 clips and valid labels. Your answers are unchanged.');
+    message('Choose an audio review JSON with the same 100 clips and valid labels. Your answers are unchanged.');
   }
 };
 $('retry').onclick=()=>location.reload();
@@ -318,7 +318,7 @@ async function init(){
       $('auto').checked=draft.auto!==false;
       $('saved').textContent='Saved in this browser';
     }
-  }catch{warn('Couldn’t read the draft. Open a backup if you have one.');}
+  }catch{warn('Couldn’t read the draft. Open an audio backup if you have one.');}
   home();
 }
 init();
